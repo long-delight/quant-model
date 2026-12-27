@@ -16,7 +16,7 @@
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="brand-text">
         <h1>大A个人量化工作台</h1>
-        <p>多因子打分 · 盘后复盘 · 本地离线优先</p>
+        <p>多因子打分 · 复盘 · 严谨回测 · 离线优先</p>
       </div>
     </div>
     <div class="top-status" id="top-status" aria-live="polite"></div>
@@ -208,22 +208,63 @@
       <div class="section-head">
         <div>
           <h2>滚动回测 &amp; 因子持续优化</h2>
-          <p class="muted">分区已预留 · 严谨回测模块下阶段接入</p>
+          <p class="muted" id="bt-subtitle">—</p>
         </div>
-        <span class="badge plan">规划中</span>
+        <div class="head-chips" id="bt-head-chips"></div>
       </div>
-      <div class="card">
-        <h3>严谨回测口径（尚未运行，不展示任何虚构绩效）</h3>
-        <div class="tiny-grid">
-          <div><b>样本外</b><span>时间切分 / 滚动窗口；权重与阈值只在样本内拟合</span></div>
-          <div><b>交易成本</b><span>佣金万2.5最低5元、印花税0.05%、过户费0.001%、滑点0.1%</span></div>
-          <div><b>A股约束</b><span>T+1、涨跌停/停牌不可成交、整手100股、5万元账户可买性</span></div>
-          <div><b>过拟合检验</b><span>参数敏感性、因子 IC 衰减、多重检验 / 样本外稳定性</span></div>
+      <div class="notice hidden" id="bt-unavailable"></div>
+      <div id="bt-body" class="hidden">
+        <div class="summary-grid" id="bt-summary"></div>
+        <div class="card">
+          <div class="bt-toolbar">
+            <div>
+              <h3>净值曲线（策略 vs 沪深300）</h3>
+              <p class="muted small" id="bt-curve-note">—</p>
+            </div>
+            <div class="bt-controls">
+              <div class="seg" id="bt-pool-toggle">
+                <button class="seg-btn active" type="button" data-bt-pool="main">主板</button>
+                <button class="seg-btn" type="button" data-bt-pool="chinext">创业板</button>
+                <button class="seg-btn" type="button" data-bt-pool="etf">ETF</button>
+              </div>
+              <div class="seg" id="bt-strategy-toggle">
+                <button class="seg-btn active" type="button" data-bt-strategy="equal">等权（现行）</button>
+                <button class="seg-btn" type="button" data-bt-strategy="icir">滚动 IC/IR</button>
+              </div>
+            </div>
+          </div>
+          <div class="bt-chart-box"><svg id="bt-chart" viewBox="0 0 760 280" role="img" aria-label="回测净值曲线"></svg></div>
+          <div class="bt-legend">
+            <span><i class="lg-line strategy"></i>策略净值</span>
+            <span><i class="lg-line bench"></i>沪深300</span>
+            <span class="muted">样本外起点 <b id="bt-split-label">—</b>（黄色竖虚线右侧）</span>
+          </div>
         </div>
-      </div>
-      <div class="card">
-        <h3>当前权重（等权起步，可配置）</h3>
-        <div id="weights-mini"></div>
+        <div class="card">
+          <h3>样本内 vs 样本外（过拟合检验）</h3>
+          <p class="muted small" id="bt-split-note">—</p>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-split-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>历史胜率（信号后 5 / 10 / 20 日相对沪深300）</h3>
+          <p class="muted small" id="bt-winrate-note">—</p>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-winrate-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>参数敏感性（主板 · 等权 · TopK × 调仓间隔）</h3>
+          <p class="muted small" id="bt-grid-note">—</p>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-grid-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>因子 IC 衰减与多重检验</h3>
+          <p class="muted small" id="bt-ic-note">—</p>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-ic-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>当前权重（等权起步，可配置）</h3>
+          <div id="weights-mini" class="weights-mini"></div>
+        </div>
+        <div class="notes" id="bt-notes"></div>
       </div>
     </section>
 

@@ -381,3 +381,43 @@ def fetch_tencent_daily(
                 bars[bar[0]] = bar
         cursor = window_end + timedelta(days=1)
     return [bars[d] for d in sorted(bars)]
+
+
+def fetch_tencent_index_daily(
+    symbol: str = "sh000300",
+    start_date: str | date = "2022-09-01",
+    end_date: str | date | None = None,
+    timeout: float = 12.0,
+    tries: int = 3,
+) -> list[tuple[str, float]]:
+    """拉取指数日线收盘价（默认沪深300 sh000300），返回 [(trade_date, close)]。
+
+    指数不受前复权影响；沿用腾讯 K 线接口的分段窗口（≤850 日历日，规避单次 640 根上限）。
+    仅用于回测/胜率的基准，不参与个股打分。
+    """
+    start_d = _parse_date(start_date)
+    end_d = _parse_date(end_date or date.today())
+    if start_d > end_d:
+        return []
+    session = _session()
+    rows_by_date: dict[str, float] = {}
+    cursor = start_d
+    while cursor <= end_d:
+        window_end = min(end_d, cursor + timedelta(days=TENCENT_WINDOW_DAYS - 1))
+
+        def _call(begin=cursor, finish=window_end):
+            return _tencent_window(session, symbol, begin, finish, timeout=timeout)
+
+        rows = _retry(_call, tries=tries, base_delay=0.8)
+        for row in rows:
+            try:
+                d = str(row[0])[:10]
+                close = float(row[2])
+            except (ValueError, TypeError, IndexError):
+                continue
+            if close > 0 and cursor.isoformat() <= d <= window_end.isoformat():
+                rows_by_date[d] = close
+        cursor = window_end + timedelta(days=1)
+    if not rows_by_date:
+        raise ProviderError(f"指数 {symbol} 未返回数据（{start_d} ~ {end_d}）")
+    return [(d, rows_by_date[d]) for d in sorted(rows_by_date)]

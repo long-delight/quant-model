@@ -596,3 +596,57 @@ select { width: auto; }
   .sector-table thead th, .sector-table tbody td { padding: 8px 5px; }
   .sector-table .score-cell-wrap { min-width: 78px; gap: 4px; }
 }
+
+/* ============ Tab04 滚动回测 ============ */
+.bt-toolbar {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: 10px; margin-bottom: 8px;
+}
+.bt-toolbar h3 { margin-bottom: 3px; }
+.bt-controls { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+.bt-controls .seg { flex-wrap: nowrap; }
+.bt-chart-box {
+  border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(8, 12, 18, 0.55); padding: 6px 4px; margin-top: 4px;
+  overflow: hidden;
+}
+#bt-chart { display: block; width: 100%; height: auto; min-height: 210px; }
+.bt-grid-line { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bt-axis-text { fill: var(--faint); font-size: 10px; font-family: var(--mono); }
+.bt-line-strategy {
+  fill: none; stroke: var(--accent); stroke-width: 2.1;
+  stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke;
+}
+.bt-line-bench {
+  fill: none; stroke: var(--accent-2); stroke-width: 1.5; opacity: 0.85;
+  stroke-dasharray: 5 4; stroke-linejoin: round; vector-effect: non-scaling-stroke;
+}
+.bt-dot-strategy { fill: var(--accent); }
+.bt-split-line { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.85; vector-effect: non-scaling-stroke; }
+.bt-split-text { fill: var(--warn); font-size: 10px; font-family: var(--font); }
+.bt-legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px;
+  margin-top: 8px; font-size: 11.5px; color: var(--text-2);
+}
+.bt-legend b { color: var(--warn); font-weight: 600; }
+.lg-line { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 2px solid var(--accent); }
+.lg-line.bench { border-top: 1.5px dashed var(--accent-2); }
+.bt-table { min-width: 860px; }
+.bt-table tbody tr { cursor: default; }
+.bt-table tbody tr.bt-row-active td { background: rgba(69, 224, 196, 0.075); }
+#bt-winrate-table, #bt-grid-table { min-width: 900px; }
+#bt-ic-table { min-width: 880px; }
+.fw-name { font-weight: 600; color: var(--text); }
+.fw-key { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-left: 5px; }
+#bt-split-table td { white-space: nowrap; }
+@media (max-width: 700px) {
+  .bt-controls { width: 100%; }
+  .bt-controls .seg { flex: 1 1 auto; }
+  .bt-controls .seg-btn { flex: 1 1 auto; text-align: center; padding-left: 7px; padding-right: 7px; }
+  #bt-chart { min-height: 180px; }
+  .bt-table { min-width: 620px; }
+  #bt-split-table { min-width: 560px; }
+  #bt-winrate-table { min-width: 560px; }
+  #bt-grid-table { min-width: 600px; }
+  #bt-ic-table { min-width: 560px; }
+}

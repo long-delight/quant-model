@@ -117,6 +117,14 @@ CREATE TABLE IF NOT EXISTS concept_daily (
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_concept_rotation ON concept_daily (trade_date, rotation_rank);
+
+-- 基准指数日线（当前用于沪深300：回测与历史胜率的超额基准）
+CREATE TABLE IF NOT EXISTS benchmark_daily (
+    symbol TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    close REAL NOT NULL,
+    PRIMARY KEY (symbol, trade_date)
+) WITHOUT ROWID;
 """
 
 SECURITY_COLUMNS = (
@@ -309,3 +317,26 @@ def load_securities(conn: sqlite3.Connection):
     import pandas as pd
 
     return pd.read_sql_query("SELECT * FROM securities", conn)
+
+
+def upsert_benchmark(conn: sqlite3.Connection, symbol: str, rows: Iterable[tuple[str, float]]) -> int:
+    """rows: (trade_date, close)。"""
+    data = [(symbol, str(d), float(c)) for d, c in rows if c is not None]
+    if data:
+        conn.executemany(
+            "INSERT INTO benchmark_daily(symbol, trade_date, close) VALUES (?,?,?) "
+            "ON CONFLICT(symbol, trade_date) DO UPDATE SET close=excluded.close",
+            data,
+        )
+        conn.commit()
+    return len(data)
+
+
+def load_benchmark(conn: sqlite3.Connection, symbol: str = "sh000300"):
+    import pandas as pd
+
+    return pd.read_sql_query(
+        "SELECT trade_date, close FROM benchmark_daily WHERE symbol=? ORDER BY trade_date",
+        conn,
+        params=(symbol,),
+    )

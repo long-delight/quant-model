@@ -48,6 +48,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         with_etf=not args.no_etf,
         with_concepts=not getattr(args, "no_concepts", False),
         force_concepts=getattr(args, "force_concepts", False),
+        with_benchmark=not getattr(args, "no_benchmark", False),
         progress=_p,
     )
     if report.get("failed_count"):
@@ -78,6 +79,63 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    """仅抓取回测基准（沪深300）日线，不重拉个股行情。"""
+    from .data import providers
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        end_date = args.end or store.max_bar_date(conn) or datetime.now().strftime("%Y-%m-%d")
+        rows = providers.fetch_tencent_index_daily("sh000300", args.start, end_date)
+        n = store.upsert_benchmark(conn, "sh000300", rows)
+        summary = {
+            "symbol": "sh000300",
+            "name": "沪深300",
+            "rows": n,
+            "start": rows[0][0] if rows else None,
+            "last_date": rows[-1][0] if rows else None,
+            "last_close": rows[-1][1] if rows else None,
+            "source": "Tencent index kline (sh000300)",
+        }
+        store.set_meta(conn, "benchmark_summary", summary)
+        conn.commit()
+        _p(json.dumps(summary, ensure_ascii=False))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_backtest(args: argparse.Namespace) -> int:
+    from .backtest import BacktestConfig, run_backtest
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        cfg = BacktestConfig(
+            top_k=int(getattr(args, "top_k", 5)),
+            rebalance_days=int(getattr(args, "rebalance", 20)),
+            start_date=getattr(args, "backtest_start", None),
+        )
+        report = run_backtest(conn, cfg, progress=_p)
+    finally:
+        conn.close()
+    _p(
+        json.dumps(
+            {
+                "start": report["data"]["backtest_start"],
+                "end": report["data"]["backtest_end"],
+                "split_date": report["data"]["split_date"],
+                "summary": report["summary"]["full"],
+                "sample_out": report["summary"]["out_of_sample"],
+                "elapsed_sec": report["elapsed_sec"],
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_build_web(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -96,7 +154,10 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     if not args.skip_fetch:
         cmd_update(args)
     if not args.skip_score:
+        # 刷新后旧回测结果对应的交易日可能已变化；本次若跳过回测，仍保留旧报告供页面查看
         cmd_score(args)
+    if not getattr(args, "skip_backtest", False):
+        cmd_backtest(args)
     if not args.skip_web:
         cmd_build_web(args)
     return 0
@@ -137,6 +198,17 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("概念板块: 尚未抓取，请运行：python -m quantlab concepts 或 refresh")
+        bt_raw = store.get_meta(conn, "backtest_summary")
+        if bt_raw:
+            b = json.loads(bt_raw)
+            _p(
+                f"回测: {b.get('backtest_start')} ~ {b.get('data_end')}（样本外起点 {b.get('split_date')}），"
+                f"主板等权年化 {float(b.get('main_equal_ann') or 0)*100:.1f}% / 超额 "
+                f"{float(b.get('main_equal_excess') or 0)*100:.1f}% / 最大回撤 {float(b.get('main_equal_mdd') or 0)*100:.1f}%，"
+                f"生成于 {b.get('generated_at')}"
+            )
+        else:
+            _p("回测: 尚未运行，请运行：python -m quantlab backtest 或 refresh")
     finally:
         conn.close()
     weights = load_weights()
@@ -180,9 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-etf", action="store_true", help="跳过 ETF 列表与行情")
         p.add_argument("--no-concepts", action="store_true", help="跳过概念板块抓取")
         p.add_argument("--force-concepts", action="store_true", help="同一交易日已抓过概念板块时仍强制重拉")
+        p.add_argument("--no-benchmark", action="store_true", help="跳过沪深300回测基准更新")
         if allow_skip:
             p.add_argument("--skip-fetch", action="store_true", help="跳过行情拉取，直接用本地库打分/生成页面")
             p.add_argument("--skip-score", action="store_true", help="跳过打分")
+            p.add_argument("--skip-backtest", action="store_true", help="跳过滚动回测（保留上一份回测报告）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -195,6 +269,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("concepts", help="仅更新概念板块（资金流/涨跌幅排名/轮动强度）")
     p.add_argument("--trade-date", default=None, help="指定交易日（默认取本地最新交易日）")
     p.set_defaults(func=cmd_concepts)
+
+    p = sub.add_parser("benchmark", help="仅更新回测基准（沪深300指数日线）")
+    p.add_argument("--start", default="2022-09-01", help="起始日期（默认 2022-09-01）")
+    p.add_argument("--end", default=None, help="截止日期（默认库内最新交易日）")
+    p.set_defaults(func=cmd_benchmark)
+
+    p = sub.add_parser("backtest", help="运行严谨滚动回测与历史胜率")
+    p.add_argument("--top-k", type=int, default=5, help="各池等权持有前 K 名（默认 5）")
+    p.add_argument("--rebalance", type=int, default=20, help="调仓间隔（交易日，默认 20）")
+    p.add_argument("--backtest-start", default=None, help="回测起始日期（默认预热后第一个锚点）")
+    p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)

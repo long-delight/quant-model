@@ -29,3 +29,5 @@ Thumbs.db
 # web/data/bundle.js  -- 如需离线直接打开站点，请保留生成后的文件；默认不做版本控制
 web/data/bundle.js
 web/data/*.json
+
+data/*.log

@@ -46,6 +46,7 @@ def update_market_data(
     with_etf: bool = True,
     with_concepts: bool = True,
     force_concepts: bool = False,
+    with_benchmark: bool = True,
     progress: Progress = _noop,
 ) -> dict:
     """更新 A 股 + ETF 池的日线数据。
@@ -196,6 +197,29 @@ def update_market_data(
                 store.set_meta(conn, "concept_error", concept_report)
                 progress(f"[警告] 概念板块抓取失败：{str(exc)[:160]}（不影响行情与打分，页面将标注板块不可用）")
 
+    benchmark_report: dict = {"skipped": True}
+    if with_benchmark:
+        progress("[5/6] 更新回测基准（沪深300 sh000300）...")
+        try:
+            bench_rows = providers.fetch_tencent_index_daily("sh000300", start_date, trade_date)
+            n_bench = store.upsert_benchmark(conn, "sh000300", bench_rows)
+            benchmark_report = {
+                "symbol": "sh000300",
+                "name": "沪深300",
+                "rows": n_bench,
+                "last_date": bench_rows[-1][0] if bench_rows else None,
+                "source": "Tencent index kline (sh000300)",
+            }
+            store.set_meta(conn, "benchmark_summary", benchmark_report)
+            progress(f"      沪深300基准 {n_bench} 行，最新 {benchmark_report['last_date']}")
+        except Exception as exc:  # noqa: BLE001
+            benchmark_report = {
+                "symbol": "sh000300",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            store.set_meta(conn, "benchmark_error", benchmark_report)
+            progress(f"[警告] 基准指数抓取失败：{str(exc)[:160]}（回测将不可用，其余功能不受影响）")
+
     # 覆盖报告
     counts = {
         r["sec_type"] + ":" + r["board"]: int(r["n"])
@@ -240,6 +264,7 @@ def update_market_data(
         "failed_count": len(failures),
         "failures_sample": failures[:40],
         "concepts": concept_report,
+        "benchmark": benchmark_report,
         "elapsed_sec": round(time.time() - started, 1),
         "sources": {
             "calendar": "Sina (AKShare calendar_trade_date_hist_sina)",
@@ -247,6 +272,7 @@ def update_market_data(
             "etf_list": "Sina (AKShare fund_etf_category_sina)",
             "daily_bars": "Tencent qfq kline (direct HTTP, 前复权)",
             "concepts": "同花顺概念资金流排行（AKShare stock_fund_flow_concept_ths，主源）；东方财富概念板块列表（push2 直连，降级源）",
+            "benchmark": "Tencent index kline (sh000300 沪深300，仅作回测/胜率基准)",
         },
         "notes": [
             "日线为前复权价格；涨跌幅由相邻前复权收盘价计算。",

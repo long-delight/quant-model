@@ -107,6 +107,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             }
 
     market = build_market_review(conn, trade_date)
+    backtest = _jloads(store.get_meta(conn, "backtest_report"), {"available": False, "reason": "尚未运行回测"})
     top_main = [s for s in stocks if s["p"] == "main" and s["el"] == 1][:10]
     top_chinext = [s for s in stocks if s["p"] == "chinext" and s["el"] == 1][:5]
     top_etf = [s for s in stocks if s["p"] == "etf" and s["el"] == 1][:5]
@@ -119,11 +120,11 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
-            "subtitle": "多因子打分 · 行情复盘 · 概念板块轮动 · 离线优先",
+            "subtitle": "多因子打分 · 复盘 · 概念板块 · 严谨滚动回测 · 离线优先",
             "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "trade_date": trade_date,
-            "mode": "本地离线 · 首版未接入 AI / 实盘",
+            "mode": "本地离线 · 未接入 AI / 实盘",
             "disclaimer": "仅用于个人量化研究与学习，不构成投资建议，不荐股、不代下单、不承诺收益。历史统计不代表未来表现。",
             "flag_labels": flag_labels,
             "coverage": coverage,
@@ -140,6 +141,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "details": details,
         },
         "market": market,
+        "backtest": backtest,
         "review": {
             "date": trade_date,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -149,6 +151,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "notes": [
                 "首版复盘覆盖：行情广度、涨停/跌停与连板梯队（估算）、多因子选股名单。",
                 "概念板块复盘：资金流、5/10/20日涨跌幅排名、轮动强度、板块领涨股（同花顺主源，东财降级）。",
+                "滚动回测：样本外切分、交易成本、T+1/涨跌停/停牌/整手约束、历史胜率与Wilson区间、参数敏感性、因子IC衰减与多重检验。",
                 "个人交易日志复盘：按用户确认暂不做（仅市场每日复盘）。",
             ],
         },
