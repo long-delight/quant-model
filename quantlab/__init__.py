@@ -9,7 +9,8 @@
 - quantlab.factor_review 因子复核：方向判定/后段验证、年度与市场状态、定义诊断
 - quantlab.factor_v2_eval 因子定义 v2 消融验证（不覆盖 v1 基线）
 - quantlab.concept_members 概念成分归属、历史轮动序列、板块梯队与老龙追踪（v0.8）
+- quantlab.monitor 盘后监控快照：炸板/放量/观察池档位变化/可监控候选池（v0.9，Tab5 非 AI 版）
 - quantlab.web_build 生成静态站点数据（bundle.js，可 file:// 直接打开）
 """
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"

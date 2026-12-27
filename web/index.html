@@ -27,7 +27,7 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-2"><i>02</i>大盘广度 &amp; 板块</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-3"><i>03</i>个股K线 &amp; 买卖点</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-4"><i>04</i>滚动回测 &amp; 因子优化</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="tab-5"><i>05</i>实时监控 &amp; AI研判</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-5"><i>05</i>盘后监控 &amp; 告警</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-6"><i>06</i>当日研判模拟</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-7"><i>07</i>涨停梯队 &amp; 连板</button>
   </nav>
@@ -395,19 +395,100 @@
       </div>
     </section>
 
-    <!-- 05 实时监控 & AI -->
-    <section class="panel" id="tab-5" role="tabpanel" aria-label="实时监控与AI研判">
+    <!-- 05 盘后监控 & 本地告警（非实时 / 非 AI） -->
+    <section class="panel" id="tab-5" role="tabpanel" aria-label="盘后监控与本地告警">
       <div class="section-head">
         <div>
-          <h2>实时行情监控 &amp; AI 研判</h2>
-          <p class="muted">首版不接入 AI / 实时监控（按你的确认：后续再加入）</p>
+          <h2>盘后监控快照 &amp; 本地告警清单</h2>
+          <p class="muted" id="mon-subtitle">—</p>
         </div>
-        <span class="badge plan">规划中</span>
+        <div class="head-chips" id="mon-head-chips"></div>
       </div>
-      <div class="card placeholder-card">
-        <h3>已预留的接入位</h3>
-        <p>后续可在此接入：盘中异动 / 价格与信号告警、AI 盘后复盘摘要、AI 因子解释与参数建议。首版保持纯本地规则与统计口径，避免额外 API 费用与被“调参”结果误导。</p>
+      <div class="notice" id="mon-mode-note">—</div>
+      <div class="summary-grid" id="mon-summary"></div>
+
+      <div class="card">
+        <div class="section-head compact">
+          <div>
+            <h3>今日规则扫描（全部候选 · 不写入告警记录）</h3>
+            <p class="muted small" id="mon-scan-sub">—</p>
+          </div>
+          <div class="head-chips" id="mon-scan-chips"></div>
+        </div>
+        <div class="toolbar">
+          <select id="mon-scan-rule" aria-label="按规则筛选扫描结果"></select>
+          <label class="check"><input type="checkbox" id="mon-scan-only-watch" /> 仅看监控清单内的命中</label>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mon-table" id="mon-scan-table">
+            <thead>
+              <tr><th>规则</th><th>标的</th><th class="num">当日</th><th>详情</th><th class="hide-md">信号档位</th></tr>
+            </thead>
+            <tbody id="mon-scan-tbody"></tbody>
+          </table>
+        </div>
+        <div class="load-more-row">
+          <span class="muted" id="mon-scan-count"></span>
+          <button class="btn ghost hidden" id="mon-scan-more" type="button">加载更多</button>
+        </div>
       </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3>我的监控清单</h3>
+          <div class="toolbar mon-toolbar">
+            <div class="search-wrap"><input id="mon-add-input" type="search" placeholder="输入 6 位代码或名称，从候选池添加" autocomplete="off" /></div>
+            <button class="btn" id="mon-add-btn" type="button">添加</button>
+            <button class="btn ghost" id="mon-add-scan" type="button" title="把今日规则扫描命中的标的一次性加入监控清单">加入扫描命中</button>
+          </div>
+          <div id="mon-add-hint" class="muted small"></div>
+          <div class="table-wrap" style="margin-top:8px">
+            <table class="data-table mon-watch-table" id="mon-watch-table">
+              <thead>
+                <tr><th>标的</th><th class="num">当日</th><th>信号档位</th><th class="num hide-sm">量比</th><th class="hide-md">标签</th><th></th></tr>
+              </thead>
+              <tbody id="mon-watch-tbody"></tbody>
+            </table>
+          </div>
+          <div class="load-more-row">
+            <span class="muted" id="mon-watch-count"></span>
+            <button class="btn ghost" id="mon-watch-clear" type="button">清空清单</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>告警规则与阈值</h3>
+          <div id="mon-rules"></div>
+          <div class="mon-params">
+            <label>放量倍数阈值 <input id="mon-param-ratio" type="number" min="0.5" max="20" step="0.1" /></label>
+            <label>涨跌幅阈值 % <input id="mon-param-pct" type="number" min="0.5" max="30" step="0.5" /></label>
+          </div>
+          <p class="muted small" style="margin:8px 0 0">规则开关与阈值改变后，会按最近交易日数据对监控清单重新评估；同一天同一标的同一规则只记一条告警。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-head compact">
+          <div>
+            <h3>我的告警记录</h3>
+            <p class="muted small" id="mon-alert-sub">—</p>
+          </div>
+          <div class="head-chips" id="mon-alert-chips"></div>
+        </div>
+        <div class="toolbar mon-toolbar">
+          <button class="btn ghost" id="mon-alert-read" type="button">全部标为已读</button>
+          <button class="btn ghost" id="mon-alert-clear" type="button">清空记录</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mon-table" id="mon-alert-table">
+            <thead>
+              <tr><th>状态</th><th>数据日</th><th>标的</th><th>规则</th><th>详情</th><th class="hide-md">生成时间</th></tr>
+            </thead>
+            <tbody id="mon-alert-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="notes" id="mon-notes"></div>
     </section>
 
     <!-- 06 离线模拟盘 -->
@@ -589,6 +670,7 @@
 
   <script src="data/bundle.js"></script>
   <script src="assets/paper.js"></script>
+  <script src="assets/monitor.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

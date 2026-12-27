@@ -105,7 +105,7 @@
     const srcText = Object.values(sources).join("；") || "—";
     $("footer").innerHTML =
       `<b>免责声明：</b>${esc(meta.disclaimer || "仅用于个人研究，不构成投资建议。")}<br/>` +
-      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）；个股K线买卖点为日线规则信号（signal-v1，16 指标加权，历史胜率相对沪深300、含成本调整口径，详见「03 个股K线」）。龙虎榜、融资、财务等因子尚未接入；离线模拟盘为浏览器本地演练（localStorage，不接券商/实盘，详见「06 模拟盘」）；实时监控/AI 为后续阶段。<br/>` +
+      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）；个股K线买卖点为日线规则信号（signal-v1，16 指标加权，历史胜率相对沪深300、含成本调整口径，详见「03 个股K线」）。龙虎榜、融资、财务等因子尚未接入；离线模拟盘为浏览器本地演练（localStorage，不接券商/实盘，详见「06 模拟盘」）；盘后监控与本地告警（非实时/非 AI，monitor-v1，详见「05 盘后监控」）；AI 研判为后续阶段。<br/>` +
       `<b>版本：</b>v${esc(meta.version || "0.1.0")} · 页面数据生成于 ${esc(meta.generated_at || "—")} · ` +
       `本页面仅读取本地 <code>web/data/bundle.js</code>，不上传任何数据。`;
   }
@@ -2357,6 +2357,297 @@
     paperShowNotice("ok", `已撤单：${res.order.name}（${res.order.code}）${res.order.side === "buy" ? "买入" : "卖出"} ${Number(res.order.qty).toLocaleString("zh-CN")} 股，冻结资金/股份已释放。`);
   });
 
+  // ================= Tab 05 盘后监控 & 本地告警（非实时 / 非 AI） =================
+  const monitorData = DATA.monitor || { available: false, version: "monitor-v1", candidates: [], stats: {}, notes: [] };
+  const MON_KEY = "quantlab.monitor.v1";
+  const Mon = window.MonitorEngine || null;
+  const monUI = { scanRule: "all", scanOnlyWatch: false, scanLimit: 60, hint: "", hintType: "muted", storageOk: true };
+  let monState = null;
+
+  function monLoad() {
+    let raw = null;
+    try { raw = localStorage.getItem(MON_KEY); } catch (e) { monUI.storageOk = false; }
+    monState = Mon ? Mon.normalizeState(raw) : null;
+  }
+  function monSave() {
+    if (!Mon || !monState) return;
+    try { localStorage.setItem(MON_KEY, JSON.stringify(monState)); } catch (e) { monUI.storageOk = false; }
+  }
+  function monEval() {
+    if (!Mon || !monState || !monitorData.available) return { newAlerts: [], hits: [] };
+    const res = Mon.evaluate(monState, monitorData);
+    monState = res.state;
+    monSave();
+    return res;
+  }
+  function monCand(code) {
+    return (monitorData.candidates || []).find((x) => x.c === code) || null;
+  }
+  function monScanList() {
+    if (!Mon || !monState || !monitorData.available) return [];
+    let list = Mon.marketScan(monitorData, monState.rules, monState.params);
+    if (monUI.scanRule !== "all") list = list.filter((x) => x.rule === monUI.scanRule);
+    if (monUI.scanOnlyWatch) {
+      const set = {};
+      monState.watchlist.forEach((c) => { set[c] = 1; });
+      list = list.filter((x) => set[x.code]);
+    }
+    return list;
+  }
+  function monTierCell(c) {
+    if (!c || !c.tier) return '<span class="muted small">—（非观察池，无买卖点）</span>';
+    let s = `<span class="mon-tier t-${c.lab > 0 ? "buy" : c.lab < 0 ? "sell" : "flat"}">${esc(c.tier)}</span>`;
+    if (c.chg && c.pt) s += `<span class="muted small"> ${esc(c.pt)}→</span>`;
+    if (c.net != null) s += `<span class="mon-net">net ${fmt(c.net, 1)}</span>`;
+    return s;
+  }
+  function monTags(list) {
+    return (list || []).map((t) => `<span class="mon-tag">${esc(t)}</span>`).join(" ") || '<span class="muted small">—</span>';
+  }
+
+  function renderMonScan() {
+    const stats = monitorData.stats || {};
+    const list = monScanList();
+    const shown = list.slice(0, monUI.scanLimit);
+    $("mon-scan-sub").textContent =
+      `候选 ${stats.candidates || 0} 只（观察池 ${stats.watch || 0} + 涨停/跌停/炸板/放量去重）· 按当前规则开关与阈值扫描最近交易日的候选快照。`;
+    $("mon-scan-chips").innerHTML = [
+      `<span class="chip accent">命中 <b>${list.length}</b> 条</span>`,
+      `<span class="chip">候选 <b>${stats.candidates || 0}</b> 只</span>`,
+    ].join("");
+    if (!list.length) {
+      $("mon-scan-tbody").innerHTML = `<tr><td colspan="5"><div class="notice" style="margin:0">当前规则下没有命中：可调整「告警规则与阈值」里的开关/阈值，或勾选更多规则。</div></td></tr>`;
+    } else {
+      $("mon-scan-tbody").innerHTML = shown.map((x) => `
+        <tr>
+          <td><span class="mon-rule-tag r-${esc(x.rule)}">${esc(x.rule_label)}</span></td>
+          <td class="sector-name">${esc(x.name)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(x.code)}</span>
+            ${(x.src || []).map((s) => `<span class="mon-src">${esc(s)}</span>`).join("")}</td>
+          <td class="num ${pctClass(x.pc)}">${fmtSignedPct(x.pc)}</td>
+          <td>${esc(x.detail)}</td>
+          <td class="hide-md">${x.tier ? esc(x.tier) : '<span class="muted small">—</span>'}${x.net == null ? "" : `<span class="mon-net">net ${fmt(x.net, 1)}</span>`}</td>
+        </tr>`).join("");
+    }
+    $("mon-scan-count").textContent = list.length ? `显示 ${shown.length} / 命中 ${list.length} 条` : "";
+    $("mon-scan-more").classList.toggle("hidden", shown.length >= list.length);
+  }
+
+  function renderMonWatch() {
+    const rows = (monState ? monState.watchlist : []).map((code) => {
+      const c = monCand(code);
+      if (!c) {
+        return `<tr><td class="sector-name">${esc(code)}</td><td colspan="4" class="muted small">不在当前候选池（观察池 109 只 + 涨停/跌停/炸板/放量异动），暂无快照数据</td>
+          <td><button class="btn ghost mon-remove" type="button" data-code="${esc(code)}">移除</button></td></tr>`;
+      }
+      return `<tr>
+        <td class="sector-name">${esc(c.n)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(c.c)}</span></td>
+        <td class="num ${pctClass(c.pc)}">${fmtSignedPct(c.pc)}</td>
+        <td>${monTierCell(c)}</td>
+        <td class="num hide-sm">${c.amr == null ? "—" : fmt(c.amr, 1) + "x"}</td>
+        <td class="hide-md">${monTags(c.tags)}</td>
+        <td><button class="btn ghost mon-remove" type="button" data-code="${esc(c.c)}">移除</button></td>
+      </tr>`;
+    });
+    $("mon-watch-tbody").innerHTML = rows.length
+      ? rows.join("")
+      : `<tr><td colspan="6"><div class="notice" style="margin:0">还没有监控标的：在上方输入 6 位代码或名称添加，或点「加入扫描命中」一键加入今日命中的标的。</div></td></tr>`;
+    $("mon-watch-count").textContent = `已监控 ${monState ? monState.watchlist.length : 0} / ${Mon ? Mon.WATCH_LIMIT : 100} 只 · 保存于本机浏览器 localStorage`;
+    $("mon-watch-clear").classList.toggle("hidden", !(monState && monState.watchlist.length));
+  }
+
+  function renderMonRules() {
+    if (!Mon || !monState) { $("mon-rules").innerHTML = '<p class="muted small">告警引擎未加载。</p>'; return; }
+    const rules = Mon.RULE_DEFS || [];
+    $("mon-rules").innerHTML = rules.map((d) => `
+      <label class="mon-rule">
+        <input type="checkbox" data-rule="${esc(d.key)}" ${monState.rules[d.key] ? "checked" : ""} />
+        <span class="mon-rule-label">${esc(d.label)}</span>
+        <span class="mon-rule-desc">${esc(d.desc)}</span>
+      </label>`).join("");
+    $("mon-param-ratio").value = monState.params.volume_surge_ratio;
+    $("mon-param-pct").value = monState.params.pct_threshold;
+  }
+
+  function renderMonAlerts() {
+    const alerts = monState ? monState.alerts : [];
+    const unread = alerts.filter((a) => !a.read).length;
+    $("mon-alert-sub").textContent =
+      alerts.length ? `共 ${alerts.length} 条 · 未读 ${unread} 条（最多保留 ${Mon ? Mon.ALERT_LIMIT : 200} 条；同一天同一标的同一规则只记一条）` : "暂无告警记录：把标的加入监控清单后，页面会按规则生成本交易日的告警。";
+    $("mon-alert-chips").innerHTML = alerts.length
+      ? `<span class="chip ${unread ? "accent" : ""}">未读 <b>${unread}</b></span><span class="chip">全部 <b>${alerts.length}</b></span>`
+      : "";
+    $("mon-alert-tbody").innerHTML = alerts.length
+      ? alerts.map((a) => `<tr>
+          <td>${a.read ? '<span class="mon-read">已读</span>' : '<span class="mon-unread">未读</span>'}</td>
+          <td class="mon-mono">${esc(a.date)}</td>
+          <td class="sector-name">${esc(a.name)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(a.code)}</span></td>
+          <td><span class="mon-rule-tag r-${esc(a.rule)}">${esc(a.rule_label || a.rule)}</span></td>
+          <td>${esc(a.detail)}</td>
+          <td class="hide-md mon-mono">${esc((a.ts || "").replace("T", " ").slice(5, 16))}</td>
+        </tr>`).join("")
+      : "";
+    $("mon-alert-read").disabled = !alerts.some((a) => !a.read);
+    $("mon-alert-clear").disabled = !alerts.length;
+  }
+
+  function renderMonitor() {
+    const stats = monitorData.stats || {};
+    const noteEl = $("mon-mode-note");
+    const sumEl = $("mon-summary");
+    if (!monitorData.available || !monState) {
+      $("mon-subtitle").textContent = "监控快照尚未生成：请运行 python -m quantlab build-web（或 refresh）后刷新页面。";
+      $("mon-head-chips").innerHTML = "";
+      noteEl.innerHTML = "监控数据不可用：请先运行数据刷新与构建。";
+      sumEl.innerHTML = "";
+      $("mon-scan-tbody").innerHTML = `<tr><td colspan="5"><div class="notice" style="margin:0">${esc(monitorData.reason || "暂无监控快照数据。")}</div></td></tr>`;
+      $("mon-watch-tbody").innerHTML = `<tr><td colspan="6"><div class="notice" style="margin:0">暂无监控数据。</div></td></tr>`;
+      $("mon-rules").innerHTML = "";
+      $("mon-alert-tbody").innerHTML = "";
+      $("mon-notes").innerHTML = "";
+      return;
+    }
+    // 新数据日（或首次打开）才自动评估一次；同一天内由用户操作（加清单/改规则）触发评估，
+    // 这样「清空告警记录」后不会在重绘时被立刻重新生成
+    if (monState.last_eval_date !== monitorData.date) monEval();
+    const tc = stats.tier_changes || {};
+    $("mon-subtitle").textContent =
+      `数据日 ${monitorData.date || "—"} · ${monitorData.mode || "盘后快照 · 非实时 · 不接 AI"} · 候选 ${stats.candidates || 0} 只（${monitorData.version || "monitor-v1"}）`;
+    const todayAlerts = (monState.alerts || []).filter((a) => a.date === monitorData.date).length;
+    $("mon-head-chips").innerHTML = [
+      `<span class="chip">盘后快照 <b>${esc(monitorData.date || "—")}</b></span>`,
+      `<span class="chip accent">今日告警 <b>${todayAlerts}</b> 条</span>`,
+      `<span class="chip">${monUI.storageOk ? "本地保存" : "本地存储不可用，仅当前页"}</span>`,
+    ].join("");
+    noteEl.innerHTML = `<b>非实时 · 非 AI · 不推送：</b>以下为最近交易日收盘后的日线快照（涨停/炸板/放量/信号均为阈值估算或日线规则）；规则在你的浏览器本地评估，监控清单与告警记录只存在本机 localStorage（<code>${MON_KEY}</code>），不上传、不写库。AI 研判仍为后续预留，不自动调参。`;
+
+    sumEl.innerHTML = [
+      `<div class="sum-card"><div class="sum-label">涨停(估)</div><div class="sum-value up">${stats.limit_up || 0}</div><div class="sum-note">最高 ${stats.max_streak || 0} 板（估算）</div></div>`,
+      `<div class="sum-card"><div class="sum-label">炸板(估)</div><div class="sum-value">${stats.broken || 0}</div><div class="sum-note">盘中触涨停未封板</div></div>`,
+      `<div class="sum-card"><div class="sum-label">放量异动</div><div class="sum-value accent">${stats.surge || 0}</div><div class="sum-note">成交额/20日均额 ≥ ${fmt(stats.surge_threshold, 1)}x</div></div>`,
+      `<div class="sum-card"><div class="sum-label">观察池信号变化</div><div class="sum-value">${(tc.new_buy || 0) + (tc.new_sell || 0)}</div><div class="sum-note">转强 ${tc.new_buy || 0} · 转弱 ${tc.new_sell || 0}（共 ${stats.watch || 0} 只）</div></div>`,
+      `<div class="sum-card"><div class="sum-label">我的监控</div><div class="sum-value">${monState.watchlist.length}</div><div class="sum-note">未读告警 ${monState.alerts.filter((a) => !a.read).length} 条</div></div>`,
+    ].join("");
+
+    // 规则下拉
+    const defs = Mon.RULE_DEFS || [];
+    $("mon-scan-rule").innerHTML = `<option value="all">全部规则</option>` +
+      defs.map((d) => `<option value="${esc(d.key)}">${esc(d.label)}</option>`).join("");
+    $("mon-scan-rule").value = monUI.scanRule;
+    $("mon-scan-only-watch").checked = monUI.scanOnlyWatch;
+
+    renderMonScan();
+    renderMonWatch();
+    renderMonRules();
+    renderMonAlerts();
+    $("mon-add-hint").innerHTML = monUI.hint ? `<span class="${monUI.hintType === "error" ? "mon-err" : "muted"}">${esc(monUI.hint)}</span>` : "";
+    const notes = monitorData.notes || [];
+    $("mon-notes").innerHTML = notes.length ? `<p><b>口径说明</b></p>${notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}` : "";
+  }
+
+  function monSetHint(msg, type) {
+    monUI.hint = msg || "";
+    monUI.hintType = type || "muted";
+    $("mon-add-hint").innerHTML = monUI.hint ? `<span class="${monUI.hintType === "error" ? "mon-err" : "muted"}">${esc(monUI.hint)}</span>` : "";
+  }
+
+  function monAddByInput() {
+    if (!Mon || !monState) return;
+    const q = ($("mon-add-input").value || "").trim();
+    if (!q) { monSetHint("请输入 6 位代码或名称", "error"); return; }
+    const cands = monitorData.candidates || [];
+    let code = null; let msg = "";
+    if (/^\d{6}$/.test(q)) {
+      const c = monCand(q);
+      if (!c) { monSetHint("代码 " + q + " 不在当前候选池（观察池 109 只 + 涨停/跌停/炸板/放量异动），暂无法监控", "error"); return; }
+      code = q;
+    } else {
+      const hits = cands.filter((x) => String(x.n || "").indexOf(q) >= 0);
+      if (!hits.length) { monSetHint("候选池中未找到名称包含「" + q + "」的标的", "error"); return; }
+      code = hits[0].c;
+      msg = hits.length > 1 ? `匹配 ${hits.length} 只，已选第一只：${hits[0].n}（${hits[0].c}）；更精确可输入完整名称或代码` : "";
+    }
+    const res = Mon.addWatch(monState, code);
+    if (!res.added) { monSetHint(res.error || "添加失败", "error"); return; }
+    monState = res.state;
+    monSave();
+    monEval();
+    $("mon-add-input").value = "";
+    monUI.hint = "";
+    renderMonitor();
+    const c = monCand(code);
+    const hitN = monState.alerts.filter((a) => a.date === monitorData.date && a.code === code).length;
+    monSetHint(`已加入监控：${c ? c.n + "（" + code + "）" : code}` + (hitN ? `，按当前规则命中 ${hitN} 条` : "，当前规则未命中") + (msg ? "。" + msg : ""), msg ? "error" : "muted");
+  }
+
+  function monAddScanHits() {
+    if (!Mon || !monState) return;
+    const list = monScanList();
+    let added = 0;
+    list.forEach((x) => {
+      const res = Mon.addWatch(monState, x.code);
+      if (res.added) { monState = res.state; added += 1; }
+    });
+    if (added) {
+      monSave();
+      monEval();
+      monUI.hint = "";
+      renderMonitor();
+      const uniqueCodes = {};
+      list.forEach((x) => { uniqueCodes[x.code] = 1; });
+      const skipped = Object.keys(uniqueCodes).length - added;
+      monSetHint(`已把 ${added} 只扫描命中标的加入监控清单（当前共 ${monState.watchlist.length} 只）` + (skipped > 0 ? `；另有 ${skipped} 只因已在清单或达到上限（${Mon.WATCH_LIMIT} 只）未加入` : ""));
+    } else monSetHint("扫描命中的标的都已在监控清单中，或清单已达上限");
+  }
+
+  if ($("mon-add-btn")) {
+    $("mon-add-btn").addEventListener("click", monAddByInput);
+    $("mon-add-input").addEventListener("keydown", (e) => { if (e.key === "Enter") monAddByInput(); });
+    $("mon-add-scan").addEventListener("click", monAddScanHits);
+    $("mon-watch-tbody").addEventListener("click", (e) => {
+      const btn = e.target.closest(".mon-remove");
+      if (!btn || !Mon || !monState) return;
+      monState = Mon.removeWatch(monState, btn.dataset.code);
+      monSave();
+      renderMonitor();
+      monSetHint("已移除：" + btn.dataset.code + "（历史告警记录保留）");
+    });
+    $("mon-watch-clear").addEventListener("click", () => {
+      if (!Mon || !monState) return;
+      monState = Object.assign({}, monState, { watchlist: [] });
+      monSave();
+      renderMonitor();
+      monSetHint("已清空监控清单（历史告警记录保留）");
+    });
+    $("mon-rules").addEventListener("change", (e) => {
+      const cb = e.target.closest("input[data-rule]");
+      if (!cb || !Mon || !monState) return;
+      monState = Mon.setRule(monState, cb.dataset.rule, cb.checked);
+      monSave();
+      monEval();
+      renderMonitor();
+    });
+    $("mon-param-ratio").addEventListener("change", (e) => {
+      if (!Mon || !monState) return;
+      monState = Mon.setParam(monState, "volume_surge_ratio", e.target.value);
+      monSave();
+      monEval();
+      renderMonitor();
+    });
+    $("mon-param-pct").addEventListener("change", (e) => {
+      if (!Mon || !monState) return;
+      monState = Mon.setParam(monState, "pct_threshold", e.target.value);
+      monSave();
+      monEval();
+      renderMonitor();
+    });
+    $("mon-scan-rule").addEventListener("change", (e) => { monUI.scanRule = e.target.value; monUI.scanLimit = 60; renderMonScan(); });
+    $("mon-scan-only-watch").addEventListener("change", (e) => { monUI.scanOnlyWatch = e.target.checked; monUI.scanLimit = 60; renderMonScan(); });
+    $("mon-scan-more").addEventListener("click", () => { monUI.scanLimit += 60; renderMonScan(); });
+    $("mon-alert-read").addEventListener("click", () => { if (!Mon || !monState) return; monState = Mon.markAllRead(monState); monSave(); renderMonitor(); });
+    $("mon-alert-clear").addEventListener("click", () => { if (!Mon || !monState) return; monState = Mon.clearAlerts(monState, monitorData.date); monSave(); renderMonitor(); monSetHint("已清空告警记录；今日内不会再自动重生成，除非你再次添加标的或调整规则/阈值"); });
+  }
+  monLoad();
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -2369,4 +2660,5 @@
   renderBacktest();
   renderSignals();
   renderPaper();
+  renderMonitor();
 })();

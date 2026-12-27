@@ -118,6 +118,9 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     factor_v2 = _jloads(store.get_meta(conn, "factor_v2_report"), {"available": False, "reason": "尚未运行 v2 定义验证"})
     signals = _jloads(store.get_meta(conn, "signal_report"), {"available": False, "reason": "尚未运行个股 K 线与买卖点扫描"})
     paper = build_paper_payload(conn, signals)
+    from .monitor import build_monitor_payload
+
+    monitor = build_monitor_payload(conn, signals, market, trade_date)
     top_main = [s for s in stocks if s["p"] == "main" and s["el"] == 1][:10]
     top_chinext = [s for s in stocks if s["p"] == "chinext" and s["el"] == 1][:5]
     top_etf = [s for s in stocks if s["p"] == "etf" and s["el"] == 1][:5]
@@ -155,6 +158,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         "factor_v2": factor_v2,
         "signals": signals,
         "paper": paper,
+        "monitor": monitor,
         "review": {
             "date": trade_date,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
