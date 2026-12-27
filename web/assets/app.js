@@ -2648,6 +2648,178 @@
   }
   monLoad();
 
+  // ================= AI 盘后复盘摘要（仅本地页面；密钥只存本机 localStorage，不上传/不入库） =================
+  const LocalAI = window.LocalAI || null;
+  const aiState = { settings: null, storageOk: true, busy: false, msg: "", msgType: "muted", last: null };
+
+  function aiStorageKey() { return LocalAI ? LocalAI.CFG_KEY : "quantlab.ai.ui.v1"; }
+  function aiLoad() {
+    let raw = null;
+    if (LocalAI) {
+      try { raw = localStorage.getItem(aiStorageKey()); } catch (e) { aiState.storageOk = false; }
+      aiState.settings = LocalAI.normalizeSettings(raw);
+    } else {
+      aiState.settings = { provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", api_key: "", saved_at: "" };
+    }
+  }
+  function aiPersist(s) {
+    if (!LocalAI) return false;
+    try {
+      localStorage.setItem(aiStorageKey(), JSON.stringify({ provider: "openai_compatible", base_url: s.base_url, model: s.model, api_key: s.api_key, saved_at: s.saved_at || "" }));
+      aiState.storageOk = true;
+      return true;
+    } catch (e) { aiState.storageOk = false; return false; }
+  }
+  function aiLocalAllowed() { return !!(LocalAI && LocalAI.isLocalLocation(window.location)); }
+  function aiDraftSettings() {
+    if (!LocalAI) return null;
+    const saved = aiState.settings || { api_key: "", base_url: "", model: "" };
+    const base = (($("ai-base-input") || {}).value || "").trim() || saved.base_url || "";
+    const model = (($("ai-model-input") || {}).value || "").trim() || saved.model || "";
+    const key = (($("ai-key-input") || {}).value || "").trim() || saved.api_key || "";
+    return LocalAI.normalizeSettings({ base_url: base, model: model, api_key: key });
+  }
+  function aiRenderMsg() {
+    const el = $("ai-settings-msg");
+    if (!el) return;
+    el.innerHTML = aiState.msg ? `<span class="${aiState.msgType === "error" ? "ai-err" : aiState.msgType === "ok" ? "ai-ok" : "muted"}">${esc(aiState.msg)}</span>` : "";
+  }
+  function aiSetMsg(msg, type) { aiState.msg = msg || ""; aiState.msgType = type || "muted"; aiRenderMsg(); }
+  function aiSyncInputs() {
+    const s = aiState.settings || {};
+    const keyEl = $("ai-key-input"); const baseEl = $("ai-base-input"); const modelEl = $("ai-model-input");
+    if (!keyEl || !baseEl || !modelEl) return;
+    keyEl.value = "";
+    keyEl.placeholder = s.api_key ? `已保存密钥 ${LocalAI.maskKey(s.api_key)}（留空则继续使用）` : "输入 API Key（保存后只显示掩码）";
+    if (!baseEl.value) baseEl.value = s.base_url || LocalAI.DEFAULTS.base_url;
+    if (!modelEl.value) modelEl.value = s.model || LocalAI.DEFAULTS.model;
+  }
+  function aiRenderResult() {
+    const box = $("ai-review-result");
+    if (!box) return;
+    const last = aiState.last;
+    if (!last) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.classList.remove("hidden");
+    const p = last.parsed;
+    const ok = last.summaryOk && p && typeof p === "object";
+    let html = `<div class="ai-result-head"><b>${esc(last.title || "AI 盘后复盘摘要")}</b><span class="muted small">${esc(last.meta || "")}</span></div>`;
+    if (ok) {
+      html += `<div class="ai-summary">${esc(String(p.summary == null ? "" : p.summary))}</div>`;
+      const listBlock = (title, arr) => {
+        const a = Array.isArray(arr) ? arr.filter((x) => String(x == null ? "" : x).trim() !== "") : [];
+        if (!a.length) return "";
+        return `<div class="ai-block"><div class="ai-block-title">${esc(title)}</div><ul class="ai-list">${a.map((x) => `<li>${esc(String(x))}</li>`).join("")}</ul></div>`;
+      };
+      html += listBlock("关键要点", p.key_points) + listBlock("风险提示", p.risks) + listBlock("数据缺口", p.data_gaps);
+      if (p.compliance) html += `<div class="ai-note">${esc(String(p.compliance))}</div>`;
+    } else {
+      const missing = (last.missing || []).join("、");
+      html += `<div class="notice" style="margin:0 0 8px">模型输出不是预期的 JSON 结构${missing ? "（缺字段：" + esc(missing) + "）" : ""}；已保留原始文本，仅供参考。</div>`;
+    }
+    html += `<details class="fold ai-raw-fold"${ok ? "" : " open"}><summary>原始输出与用量</summary><div class="fold-body"><pre class="ai-raw">${esc(last.text || "")}</pre>${last.usageNote ? `<div class="muted small" style="margin-top:6px">${esc(last.usageNote)}</div>` : ""}</div></details>`;
+    html += `<div class="ai-disclaimer">以上内容由 AI 根据页面数据生成，仅作研究参考，不构成投资建议；不构成买卖指令，未写入数据库或自动应用到任何策略。</div>`;
+    box.innerHTML = html;
+  }
+
+  function renderAiLocal() {
+    if (!LocalAI || !$("ai-local-card")) return;
+    const local = aiLocalAllowed();
+    const sub = $("ai-local-sub"); const chips = $("ai-local-chips");
+    const remoteNote = $("ai-local-remote-note"); const body = $("ai-local-body");
+    if (!local) {
+      sub.textContent = "仅本机页面可用（localhost / 127.0.0.1 / file://）；非本地页面（含线上公开页面）不提供密钥输入。";
+      chips.innerHTML = '<span class="chip">非本地页面 · 不提供密钥输入</span>';
+      remoteNote.classList.remove("hidden");
+      remoteNote.innerHTML = 'AI 入口仅在本机可用：请在本机运行 <code>python -m quantlab serve</code> 后打开 <code>http://127.0.0.1:8765</code>，或直接双击打开 <code>web/index.html</code>（file://）。密钥只保存在你的本机浏览器 localStorage，不会上传、不入库；非本地页面（含线上公开页面）不显示输入框、不调用 AI。当前没有密钥被保存或发送。';
+      body.classList.add("hidden");
+      return;
+    }
+    remoteNote.classList.add("hidden");
+    body.classList.remove("hidden");
+    sub.textContent = "仅本机可用（localhost / 127.0.0.1 / file://）· 密钥只存本机浏览器 localStorage · 直连你填写的 API 地址 · 结果只展示不写库";
+    const s = aiState.settings || {};
+    chips.innerHTML = [
+      '<span class="chip accent">本地模式</span>',
+      `<span class="chip">密钥 <b>${s.api_key ? LocalAI.maskKey(s.api_key) : "未设置"}</b></span>`,
+      `<span class="chip">模型 <b>${esc(s.model || LocalAI.DEFAULTS.model)}</b></span>`,
+      `<span class="chip">${aiState.storageOk ? "存本机 localStorage" : "localStorage 不可用（仅当前页）"}</span>`,
+    ].join("");
+    aiSyncInputs();
+    aiRenderMsg();
+    aiRenderResult();
+    ["ai-save-btn", "ai-test-btn", "ai-clear-btn", "ai-review-btn"].forEach((id) => {
+      const b = $(id); if (b) b.disabled = !!aiState.busy;
+    });
+  }
+
+  aiLoad();
+  if ($("ai-local-card") && LocalAI) {
+    $("ai-save-btn").addEventListener("click", () => {
+      if (!aiLocalAllowed()) return;
+      const v = LocalAI.validateSettings(aiDraftSettings());
+      if (!v.ok) { aiSetMsg("保存失败：" + v.error, "error"); return; }
+      const s = v.settings;
+      s.saved_at = new Date().toISOString().replace("T", " ").slice(0, 19);
+      aiState.settings = s;
+      const stored = aiPersist(s);
+      aiState.last = null;
+      $("ai-review-status").textContent = "";
+      renderAiLocal();
+      aiSetMsg(stored ? `已保存到本机浏览器（密钥 ${LocalAI.maskKey(s.api_key)}，只存于本机 localStorage；输入框已清空，之后只显示掩码）` : "已保存在当前页面，但浏览器 localStorage 不可用（刷新后会丢失）", stored ? "ok" : "error");
+    });
+    $("ai-clear-btn").addEventListener("click", () => {
+      if (!aiLocalAllowed()) return;
+      aiState.settings = LocalAI.normalizeSettings(null);
+      try { localStorage.removeItem(aiStorageKey()); } catch (e) { aiState.storageOk = false; }
+      aiState.last = null;
+      ["ai-key-input", "ai-base-input", "ai-model-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+      $("ai-review-status").textContent = "";
+      renderAiLocal();
+      aiSetMsg("已清除本机保存的 API Key 与自定义设置（摘要结果已清空）；仓库/线上从未保存过密钥。", "ok");
+    });
+    $("ai-test-btn").addEventListener("click", async () => {
+      if (!aiLocalAllowed() || aiState.busy) return;
+      const v = LocalAI.validateSettings(aiDraftSettings());
+      if (!v.ok) { aiSetMsg("测试连接失败：" + v.error, "error"); return; }
+      aiState.busy = true; renderAiLocal();
+      aiSetMsg("正在测试连接（不保存设置）…", "muted");
+      try {
+        const res = await LocalAI.testConnection(v.settings);
+        aiSetMsg(`连接成功：model=${res.model}，用时 ${res.latencyMs}ms，回复=${JSON.stringify(res.sample)}（未保存任何设置）`, "ok");
+      } catch (e) {
+        aiSetMsg("连接失败：" + (e && e.message ? e.message : String(e)), "error");
+      } finally { aiState.busy = false; renderAiLocal(); }
+    });
+    $("ai-review-btn").addEventListener("click", async () => {
+      if (!aiLocalAllowed() || aiState.busy) return;
+      const v = LocalAI.validateSettings(aiDraftSettings());
+      if (!v.ok) { aiSetMsg("生成失败：" + v.error, "error"); $("ai-review-status").textContent = ""; return; }
+      aiState.busy = true; renderAiLocal();
+      $("ai-review-status").textContent = "正在生成 AI 盘后复盘摘要…（会消耗一次 API 调用）";
+      try {
+        const payload = LocalAI.buildDailyReviewPayload(DATA);
+        const messages = LocalAI.buildDailyReviewMessages(payload);
+        const t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+        const res = await LocalAI.callChat(v.settings, messages, { jsonMode: true, maxTokens: 900, temperature: 0.2, timeoutMs: 30000 });
+        const ms = Math.round(((typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()) - t0);
+        const check = LocalAI.validateSummary(res.parsed);
+        const usage = res.usage || {};
+        aiState.last = {
+          title: `AI 盘后复盘摘要（数据日 ${payload.trade_date || "—"}）`,
+          meta: `model=${res.model} · 用时 ${ms}ms · tokens=${usage.total_tokens == null ? "—" : usage.total_tokens} · ${new Date().toLocaleString()}`,
+          text: res.text, parsed: res.parsed, missing: check.missing, summaryOk: check.ok,
+          usageNote: `prompt_tokens=${usage.prompt_tokens == null ? "—" : usage.prompt_tokens} / completion_tokens=${usage.completion_tokens == null ? "—" : usage.completion_tokens} / total_tokens=${usage.total_tokens == null ? "—" : usage.total_tokens}`,
+        };
+        aiSetMsg("", "muted");
+        $("ai-review-status").textContent = check.ok ? "生成完成（仅展示；未写库、未自动应用、未调参）。" : "生成完成，但输出结构不完整（已显示原始文本）。";
+      } catch (e) {
+        aiState.last = null;
+        $("ai-review-status").textContent = "";
+        aiSetMsg("生成失败：" + (e && e.message ? e.message : String(e)), "error");
+      } finally { aiState.busy = false; renderAiLocal(); }
+    });
+  }
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -2661,4 +2833,5 @@
   renderSignals();
   renderPaper();
   renderMonitor();
+  renderAiLocal();
 })();

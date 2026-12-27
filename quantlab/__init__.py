@@ -10,8 +10,9 @@
 - quantlab.factor_v2_eval 因子定义 v2 消融验证（不覆盖 v1 基线）
 - quantlab.concept_members 概念成分归属、历史轮动序列、板块梯队与老龙追踪（v0.8）
 - quantlab.monitor 盘后监控快照：炸板/放量/观察池档位变化/可监控候选池（v0.9，Tab5 非 AI 版）
-- quantlab.ai    AI 模型 API 统一调用入口（v0.10，预留基础设施：配置/密钥安全、Provider、任务注册、错误分层；未接入页面与定时任务）
+- quantlab.ai    AI 模型 API 统一调用入口（v0.10：配置/密钥安全、Provider、任务注册、错误分层）
+- web/assets/ai-local.js 网页本地 AI 桥（v0.11：仅 localhost/file:// 可见的 AI 设置与盘后复盘摘要）
 - quantlab.web_build 生成静态站点数据（bundle.js，可 file:// 直接打开）
 """
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"

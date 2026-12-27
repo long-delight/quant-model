@@ -489,6 +489,46 @@
       </div>
 
       <div class="notes" id="mon-notes"></div>
+
+      <div class="card" id="ai-local-card">
+        <div class="section-head compact">
+          <div>
+            <h3>AI 盘后复盘摘要（本地直连 · 可选）</h3>
+            <p class="muted small" id="ai-local-sub">—</p>
+          </div>
+          <div class="head-chips" id="ai-local-chips"></div>
+        </div>
+        <div id="ai-local-remote-note" class="notice hidden" style="margin-bottom:0"></div>
+        <div id="ai-local-body" class="hidden">
+          <div class="notice" style="margin-bottom:10px">
+            <b>安全边界：</b>API 密钥只保存在<strong>本机浏览器</strong> localStorage（key <code>quantlab.ai.ui.v1</code>，明文），不上传、不入库、不进页面数据包；浏览器会直接请求你填写的 API 地址（默认 DeepSeek），请求数据会发送给该供应商。请仅在个人设备使用，勿在共享电脑保存密钥；如怀疑泄露请到供应商控制台作废重发。此入口只在 <code>localhost / 127.0.0.1 / file://</code> 打开时显示，线上公开页面不提供。
+          </div>
+          <div class="ai-grid">
+            <div class="ai-form">
+              <label class="paper-field"><span class="paper-field-label">API Key</span>
+                <input id="ai-key-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入 API Key（保存后只显示掩码）" /></label>
+              <label class="paper-field"><span class="paper-field-label">Base URL（OpenAI 兼容）</span>
+                <input id="ai-base-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" /></label>
+              <label class="paper-field"><span class="paper-field-label">模型</span>
+                <input id="ai-model-input" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat" /></label>
+              <div class="toolbar ai-actions">
+                <button class="btn" id="ai-save-btn" type="button">保存设置</button>
+                <button class="btn ghost" id="ai-test-btn" type="button">测试连接</button>
+                <button class="btn ghost" id="ai-clear-btn" type="button">清除密钥</button>
+              </div>
+              <div id="ai-settings-msg" class="muted small"></div>
+            </div>
+            <div class="ai-run">
+              <p class="muted small" style="margin:0 0 8px">用当前页面的最近交易日盘后数据（市场广度、涨跌停/连板、概念轮动、盘后监控统计、信号 5 日档位命中率）生成结构化复盘摘要。点击会消耗一次 API 调用并产生费用；结果只展示，不写库、不自动应用、不调参。</p>
+              <div class="toolbar ai-actions">
+                <button class="btn" id="ai-review-btn" type="button">生成 AI 盘后复盘摘要</button>
+              </div>
+              <div id="ai-review-status" class="muted small"></div>
+              <div id="ai-review-result" class="hidden"></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- 06 离线模拟盘 -->
@@ -671,6 +711,7 @@
   <script src="data/bundle.js"></script>
   <script src="assets/paper.js"></script>
   <script src="assets/monitor.js"></script>
+  <script src="assets/ai-local.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

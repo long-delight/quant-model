@@ -233,3 +233,27 @@ python -m pytest tests/test_ai.py tests/test_ai_security.py -q
 - 未实现流式输出、多轮会话记忆、函数调用/工具调用、embedding；Provider 目前仅内置 OpenAI 兼容协议与 mock。
 - AI 分析结果尚未接入任何 UI 或报告（后续可按「新任务 + 本地生成报告」方式接入，默认仍不自动调参）。
 - 接口为同步单次调用；如需批量分析，由调用方自行串行控制频率与预算。
+
+## 9. 网页本地入口（v0.11，仅本机可见；浏览器直连）
+
+用户在网页里找不到"输入 API key 的入口"——此前 v0.10 只做了本地 CLI。v0.11 起在 **Tab5「盘后监控 & 告警」** 底部新增「AI 盘后复盘摘要（本地直连 · 可选）」卡片，但**只在本地页面显示**：
+
+| 打开方式 | 是否显示 AI 输入框 / 调用 AI | 说明 |
+|---|---|---|
+| `python -m quantlab serve` → `http://127.0.0.1:8765` | ✅ 显示 | 默认只监听 `127.0.0.1`；本机使用 |
+| 直接双击 `web/index.html`（`file://`） | ✅ 显示 | 本地文件，无服务器 |
+| 线上 GitHub Pages（`long-delight.github.io`） | ❌ 不显示，只显示"仅本机可用"说明 | 公开页面不提供密钥输入、不调用 AI |
+| 局域网 IP（如 `http://192.168.x.x:8765`，手机访问 `serve --host 0.0.0.0`） | ❌ 不显示 | 非 localhost/127.0.0.1 一律视为非本地，避免同网段可调用 |
+
+判定逻辑在 `web/assets/ai-local.js` 的 `isLocalLocation()`：`protocol === "file:"` 或 hostname ∈ `{localhost, 127.0.0.1, [::1], ::1}`。
+
+**使用步骤**：Tab5 → 滚到底部「AI 盘后复盘摘要（本地直连 · 可选）」→ 填 API Key / Base URL（默认 `https://api.deepseek.com/v1`）/ 模型（默认 `deepseek-chat`）→「保存设置」→「测试连接」→「生成 AI 盘后复盘摘要」。
+
+- **密钥存放**：只写入**本机浏览器** `localStorage` 的 `quantlab.ai.ui.v1`（明文 JSON：provider/base_url/model/api_key/saved_at）。**不上传、不写库、不进 bundle/仓库/URL/日志**；保存后输入框清空，只显示掩码（如 `sk-***cdef`）；「清除密钥」立即删除该 localStorage 项并清空页面显示与摘要结果。
+- **浏览器直连**：前端 `LocalAI.callChat()` 直接 `POST {base_url}/chat/completions`，请求头 `Authorization: Bearer <key>`；`json_mode` 时带 `response_format: {type: "json_object"}`。实测 DeepSeek 的 CORS 预检允许 `http://localhost:8765`、`http://127.0.0.1:8765` 与 `Origin: null`（`file://`）。**其他 OpenAI 兼容端点若不支持浏览器跨域会报"网络错误/该服务未允许浏览器跨域直连"——此时请改用本地 CLI `ai-run`（密钥不进浏览器）。**
+- **发送什么数据**：只从页面 `QUANT_DATA` 提取的聚合盘后数据（交易日、市场广度、涨跌停/连板数量与少量样本、概念轮动前 6、盘后监控统计、信号 5 日档位命中率），JSON ≤ 6000 字符；**不发送**监控清单、模拟盘账户、localStorage 设置；数据仅发往你自己填写的 API 地址（默认 DeepSeek）。
+- **输出约定**：与后端 `daily_review` 任务一致——JSON 对象 `summary / key_points / risks / data_gaps / compliance`；缺字段时页面提示并以原始文本展示（全部经 HTML 转义）。系统提示词含"不荐股、不给买卖指令/目标价/仓位建议、不承诺收益"硬性规则。
+- **只展示不落库**：摘要只在内存中渲染（刷新即消失），不写数据库、不写 localStorage、不自动应用到任何策略/权重。点击「生成」或「测试连接」会各消耗一次 API 调用（费用由你的 API 账户承担），前端**不自动重试**。
+- **错误处理**：401/403 → 「AI 鉴权失败…」（不重试）；429 → 限流/配额；400/404/422 → 请求被拒（模型名/参数/接口地址）；5xx → 服务异常；超时（30s AbortController）→ 超时；网络/CORS → 提示无法连接/可能不支持跨域；返回非 JSON 或缺 choices → 响应异常。所有错误文本与详情经 `redact()` 去除密钥（页面实测 401 详情中的 key 显示为 `***`）。
+- **安全边界（必读）**：浏览器 `localStorage` 为明文，任何能使用这台浏览器/这个 profile 的人、或页面被 XSS 时都可读取该 key；**仅限个人设备使用**，不要在共享电脑/公共设备保存密钥，不要截图含密钥/输入框的界面，怀疑泄露请立即到供应商控制台作废重发。线上公开页面不提供输入框，也没有任何密钥。
+- **相关文件**：`web/assets/ai-local.js`（`local-ai-v1`，UMD：浏览器 `window.LocalAI` / Node `module.exports`）；`web/assets/app.js` 的 `renderAiLocal()` 与事件；`tests/test_ai_local_js.js` 10 项单测（本地判定、校验/掩码、载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法 JSON、连接测试、摘要校验）。
