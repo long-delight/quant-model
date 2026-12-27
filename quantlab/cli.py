@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .config import DB_PATH, ROOT, WEB_DIR, WEIGHTS_PATH, load_weights
+from .config import DB_PATH, HISTORY_START, ROOT, WEB_DIR, WEIGHTS_PATH, load_weights
 from .data import store
 from .data.pipeline import load_coverage_report, update_market_data
 from .factors import get_factors
@@ -243,7 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_init_weights)
 
     def add_update_args(p: argparse.ArgumentParser, allow_skip: bool = False):
-        p.add_argument("--start", default="2022-09-01", help="历史起始日期（默认 2022-09-01，含因子预热）")
+        p.add_argument("--start", default=HISTORY_START, help=f"历史起始日期（默认 {HISTORY_START}，含因子预热）")
         p.add_argument("--end", default=None, help="截止日期（默认今天/最新交易日）")
         p.add_argument("--full", action="store_true", help="重新拉取完整区间（复权修正时用）")
         p.add_argument("--limit-stocks", type=int, default=0, help="仅拉取前 N 只股票（联调/试跑；0=全部）")
@@ -271,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_concepts)
 
     p = sub.add_parser("benchmark", help="仅更新回测基准（沪深300指数日线）")
-    p.add_argument("--start", default="2022-09-01", help="起始日期（默认 2022-09-01）")
+    p.add_argument("--start", default=HISTORY_START, help=f"起始日期（默认 {HISTORY_START}）")
     p.add_argument("--end", default=None, help="截止日期（默认库内最新交易日）")
     p.set_defaults(func=cmd_benchmark)
 

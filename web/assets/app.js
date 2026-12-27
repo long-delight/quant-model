@@ -90,7 +90,7 @@
       `<span class="status-pill"><span class="dot"></span>数据 <b>${esc(meta.trade_date || "—")}</b></span>`,
       `<span class="status-pill hide-mobile">主板 <b>${mainN}</b> · 创业板 <b>${chN}</b> · ETF <b>${etfN}</b></span>`,
       `<span class="status-pill hide-mobile">因子 <b>${(factorsData.implemented || []).length}</b></span>`,
-      `<span class="status-pill warn">首版离线 · 未接AI/实盘</span>`,
+      `<span class="status-pill warn">离线 · 未接AI/实盘</span>`,
     ];
     $("top-status").innerHTML = items.join("");
 
@@ -887,6 +887,38 @@
     $("bt-grid-note").textContent =
       `主板 · 等权 · ${pss.n_combinations || sensRows.length} 组参数：样本外年化超额为正 ${pss.oos_positive_count == null ? "—" : pss.oos_positive_count}/${pss.n_combinations || sensRows.length} 组；基准（Top${pss.baseline_top_k || 5} / ${pss.baseline_rebalance_days || 20} 日）排名 ${pss.baseline_oos_rank || "—"}/${pss.n_combinations || sensRows.length}；${pss.note || ""} 高亮行为基准。`;
 
+    // 3.5) 调仓相位敏感性
+    const phase = backtest.phase_sensitivity || {};
+    const phaseRows = phase.rows || [];
+    const phaseSum = phase.summary || {};
+    const pVE = phaseSum.validation_excess || {};
+    const pFE = phaseSum.full_excess || {};
+    const phaseBody = phaseRows.map((r) => {
+      const f = r.full || {};
+      const v = r.validation || {};
+      const vs = r.validation_stats || {};
+      return `<tr class="${r.phase === 0 ? "bt-row-active" : ""}">
+        <td>相位 ${Number(r.phase) + 1}${r.phase === 0 ? ' <span class="tag ok">默认</span>' : ""}</td>
+        <td>${esc(r.first_signal || "—")}</td>
+        <td class="num">${fmtSignedRatioPct(f.annualized_return)}</td>
+        <td class="num ${clsRatio(f.excess_annualized_return)}">${fmtSignedRatioPct(f.excess_annualized_return)}</td>
+        <td class="num">${fmtSignedRatioPct(f.max_drawdown)}</td>
+        <td class="num">${fmtSignedRatioPct(v.annualized_return)}</td>
+        <td class="num ${clsRatio(v.excess_annualized_return)}">${fmtSignedRatioPct(v.excess_annualized_return)}</td>
+        <td class="num">${fmt(v.sharpe, 2)}</td>
+        <td class="num">${fmtSignedRatioPct(v.max_drawdown)}</td>
+        <td class="num hide-sm">${vs.start ? `${esc(vs.start)} · ${esc(vs.rebalances)} 次 · ¥${fmt(vs.costs, 0)}` : "—"}</td>
+      </tr>`;
+    });
+    $("bt-phase-table").innerHTML = `<thead><tr>
+        <th>调仓相位</th><th>首次信号日</th><th class="num">全区间年化</th><th class="num">全区间超额</th><th class="num">全区间最大回撤</th>
+        <th class="num">后段年化</th><th class="num">后段超额</th><th class="num">后段Sharpe</th><th class="num">后段最大回撤</th><th class="num hide-sm">后段调仓 / 成本</th>
+      </tr></thead><tbody>${phaseBody.join("")}</tbody>`;
+    $("bt-phase-note").textContent =
+      `每 ${phaseSum.rebalance_days || cfg.rebalance_days || 20} 个交易日调仓、Top${cfg.top_k || 5} 等权，仅将首次调仓锚点在 ${phaseSum.n_phases || phaseRows.length} 个周度锚点间平移。` +
+      `后段（${phaseSum.validation_start_rule || "2023-01 起"}）年化超额 ${fmtSignedRatioPct(pVE.min)} ~ ${fmtSignedRatioPct(pVE.max)}（均值 ${fmtSignedRatioPct(pVE.mean)}，为正 ${pVE.positive_count == null ? "—" : pVE.positive_count}/${pVE.n == null ? "—" : pVE.n}）；` +
+      `全区间年化超额范围 ${fmtSignedRatioPct(pFE.min)} ~ ${fmtSignedRatioPct(pFE.max)}。${phaseSum.note || ""}`;
+
     // 4) 因子 IC 衰减表
     const icRows = ((backtest.factor_ic || {}).factors || []).map((f) => {
       const h = f.by_h || {};
@@ -920,6 +952,87 @@
       </tr></thead><tbody>${icRows.join("")}</tbody>`;
     $("bt-ic-note").textContent =
       `IC 已按打分方向调整（正值=按当前打分方向有效，负值=方向相反）。${pm.n_factors || 18} 个因子 × ${pm.n_horizons || 4} 个持有期共 ${pm.n_tests || 72} 项检验；Bonferroni 阈值 |t|≥${pm.bonferroni_t_crit_two_sided || "—"}（双侧 α=0.05/18）。5 日 IC 正向显著 ${pm.significant_5d_count == null ? "—" : pm.significant_5d_count} 个、方向相反显著 ${pm.wrong_direction_5d_count == null ? "—" : pm.wrong_direction_5d_count} 个。10/20 日窗口重叠，t 值仅作衰减参考。`;
+
+    // 4.5) 因子复核（方向 / 年度 / 市场状态 / 定义诊断）
+    const fr = backtest.factor_review || {};
+    if (!fr.available) {
+      $("bt-review-note").textContent = fr.reason || "本次刷新未生成因子复核结果。";
+      $("bt-review-summary").innerHTML = "";
+      $("bt-review-table").innerHTML = "";
+      $("bt-yearly-table").innerHTML = "";
+      $("bt-def-notes").innerHTML = "";
+    } else {
+      const fs = fr.summary || {};
+      const fp = fr.first_period || {};
+      const vp = fr.validation_period || {};
+      const cand = fr.candidate_backtest || {};
+      const ca = cand.current || {};
+      const sa = cand.suggested || {};
+      $("bt-review-note").textContent =
+        `前段 ${fp.start || "—"} ~ ${fp.end || "—"}（${fp.n_anchors || "—"} 个周度锚点）用于判定方向；后段 ${vp.start || "—"} ~ ${vp.end || "—"}（${vp.n_anchors || "—"} 个锚点）只用于验证。${fr.direction_rule || ""}`;
+      const reviewCards = [
+        { label: "前段方向判定", value: `反向 ${fs.n_flip || 0} · 保持 ${(fs.n_keep_significant || 0) + (fs.n_keep_weak || 0)}`, note: `保持（显著）${fs.n_keep_significant || 0} / 保持（证据不足）${fs.n_keep_weak || 0}` },
+        { label: "后段因子平均 5 日 IC", value: `${fmt(fs.validation_current_mean_ic, 4)} → ${fmt(fs.validation_suggested_mean_ic, 4)}`, note: `当前方向 → 按前段建议方向；正 IC 因子 ${fs.validation_current_positive_factors == null ? "—" : fs.validation_current_positive_factors}/${fs.n_factors || "—"} → ${fs.validation_suggested_positive_factors == null ? "—" : fs.validation_suggested_positive_factors}/${fs.n_factors || "—"}` },
+        { label: "候选方向组合 · 后段年化（多相位均值）", value: cand.available ? `${fmtSignedRatioPct(ca.mean_annualized_return)} → ${fmtSignedRatioPct(sa.mean_annualized_return)}` : "—", note: cand.available ? `当前方向 → 前段建议方向；后段年化超额均值 ${fmtSignedRatioPct(ca.mean_excess)} → ${fmtSignedRatioPct(sa.mean_excess)}；为正相位 ${ca.positive_phases == null ? "—" : ca.positive_phases}/${ca.n_phases == null ? "—" : ca.n_phases} → ${sa.positive_phases == null ? "—" : sa.positive_phases}/${sa.n_phases == null ? "—" : sa.n_phases}` : "后段锚点不足" },
+        { label: "候选方向组合 · 后段最大回撤", value: cand.available ? `${fmtSignedRatioPct(ca.mean_max_drawdown)} → ${fmtSignedRatioPct(sa.mean_max_drawdown)}` : "—", note: cand.available ? `多相位均值；年化收益范围 当前 ${fmtSignedRatioPct(ca.min_annualized_return)} ~ ${fmtSignedRatioPct(ca.max_annualized_return)} → 候选 ${fmtSignedRatioPct(sa.min_annualized_return)} ~ ${fmtSignedRatioPct(sa.max_annualized_return)}` : "" },
+      ];
+      $("bt-review-summary").innerHTML = reviewCards.map((c) => `
+        <div class="sum-card">
+          <div class="sum-label">${esc(c.label)}</div>
+          <div class="sum-value" style="font-size:18px">${esc(c.value)}</div>
+          <div class="sum-note">${esc(c.note)}</div>
+        </div>`).join("");
+      const dirLabel = (d) => (Number(d) > 0 ? "+1 越高越好" : "-1 越低越好");
+      const cellIc = (v, t) => {
+        if (v == null) return "—";
+        return `<span class="${clsRatio(v)}">${fmt(v, 4)}</span>` + (t == null ? "" : `<span class="muted"> (t ${fmtSignedNum(t, 2)})</span>`);
+      };
+      const rvRows = (fr.factors || []).map((f) => {
+        const actCls = f.action === "flip" ? "warn" : f.action === "keep_significant" ? "ok" : "";
+        const flipTag = f.suggested_direction !== f.current_direction ? ` <span class="tag warn">→ ${esc(dirLabel(f.suggested_direction))}</span>` : "";
+        return `<tr>
+          <td><span class="fw-name">${esc(f.label)}</span><span class="fw-key">${esc(f.key)}</span></td>
+          <td>${esc(dirLabel(f.current_direction))}${flipTag}</td>
+          <td class="num">${cellIc(f.first_period.mean_ic, f.first_period.t_stat)}</td>
+          <td class="num">${cellIc(f.second_period_current.mean_ic, f.second_period_current.t_stat)}</td>
+          <td><span class="tag ${actCls}">${esc(f.action_label)}</span></td>
+          <td class="num">${cellIc(f.validation_suggested.mean_ic, f.validation_suggested.t_stat)}</td>
+          <td class="num">${f.saturation == null ? "—" : fmtRatioPct(f.saturation, 1)}</td>
+          <td class="num hide-sm">${f.missing_ratio == null ? "—" : fmtRatioPct(f.missing_ratio, 1)}</td>
+        </tr>`;
+      });
+      $("bt-review-table").innerHTML = `<thead><tr>
+          <th>因子</th><th>当前方向 / 建议</th><th class="num">前段 IC (t)</th><th class="num">后段 IC (t) · 当前方向</th>
+          <th>判定</th><th class="num">后段 IC (t) · 建议方向</th><th class="num">饱和占比</th><th class="num hide-sm">缺失率</th>
+        </tr></thead><tbody>${rvRows.join("")}</tbody>`;
+      const years = fr.years || [];
+      const rl = fr.regime_labels || { up: "上行", side: "震荡", down: "下行" };
+      const rc = fr.regime_counts || {};
+      const yRows = (fr.factors || []).map((f) => {
+        const cells = years.map((y) => {
+          const v = (f.by_year || {})[y];
+          return `<td class="num ${clsRatio(v)}">${v == null ? "—" : fmt(v, 3)}</td>`;
+        }).join("");
+        const regs = ["up", "side", "down"].map((r) => {
+          const v = (f.by_regime || {})[r];
+          return `<td class="num ${clsRatio(v)}">${v == null ? "—" : fmt(v, 3)}</td>`;
+        }).join("");
+        return `<tr><td><span class="fw-name">${esc(f.label)}</span><span class="fw-key">${esc(f.key)}</span></td>${cells}${regs}</tr>`;
+      });
+      const yearTh = years.map((y) => `<th class="num">${esc(y)}</th>`).join("");
+      $("bt-yearly-table").innerHTML = `<thead><tr><th>因子</th>${yearTh}
+          <th class="num">${esc(rl.up)} (${rc.up == null ? "—" : rc.up})</th>
+          <th class="num">${esc(rl.side)} (${rc.side == null ? "—" : rc.side})</th>
+          <th class="num">${esc(rl.down)} (${rc.down == null ? "—" : rc.down})</th>
+        </tr></thead><tbody>${yRows.join("")}</tbody>`;
+      const findings = (fr.definition_findings || []).map((x) => `<p>· ${esc(x)}</p>`).join("");
+      const pairs = (((fr.correlation || {}).top_pairs) || []).slice(0, 6)
+        .map((p) => `${p.a} ↔ ${p.b} ${fmt(p.corr, 2)}`).join("；");
+      const corrLine = `<p>· 平均 |因子间秩相关| = ${fmt((fr.correlation || {}).avg_abs_corr, 3)}（抽样 ${esc((fr.correlation || {}).n_anchors_sampled == null ? "—" : (fr.correlation || {}).n_anchors_sampled)} 个锚点）；最高相关对：${esc(pairs || "—")}。</p>`;
+      $("bt-def-notes").innerHTML =
+        `<p><b>定义诊断</b></p>${findings}${corrLine}` +
+        (fr.notes || []).map((x) => `<p>· ${esc(x)}</p>`).join("");
+    }
 
     // 5) 方法说明与局限
     const notes = [];

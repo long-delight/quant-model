@@ -120,7 +120,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
-            "subtitle": "多因子打分 · 复盘 · 概念板块 · 严谨滚动回测 · 离线优先",
+            "subtitle": "多因子打分 · 复盘 · 概念板块 · 回测与因子复核 · 离线优先",
             "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "trade_date": trade_date,

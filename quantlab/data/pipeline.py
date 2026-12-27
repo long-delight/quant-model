@@ -98,6 +98,15 @@ def update_market_data(
         targets = [t for t in targets if t["sec_type"] != "etf"] + etfs_t
 
     existing = store.existing_codes(conn)
+    # 自动回补：本地库最早日期晚于目标起始日时，说明历史样本不足（例如 v0.3 的库只从 2022-09 开始），
+    # 本次对全部标的按目标起始日重拉一次；之后日常增量不再触发。
+    min_row = conn.execute("SELECT MIN(trade_date) AS d FROM daily_bars").fetchone()
+    db_min = min_row["d"] if min_row and min_row["d"] else None
+    backfill_note = None
+    if not full and not limit_stocks and not limit_etfs and db_min and db_min > start_date:
+        full = True
+        backfill_note = f"本地库起始 {db_min} 晚于目标 {start_date}，自动全量回补历史"
+        progress(f"      [回补] {backfill_note}")
     tasks: list[tuple[dict, str, str]] = []
     skipped = 0
     for sec in targets:
@@ -261,6 +270,7 @@ def update_market_data(
         },
         "fetched_ok": fetched_ok,
         "skipped_up_to_date": skipped,
+        "backfill_note": backfill_note,
         "failed_count": len(failures),
         "failures_sample": failures[:40],
         "concepts": concept_report,

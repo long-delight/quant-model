@@ -12,8 +12,9 @@ WEIGHTS_PATH = CONFIG_DIR / "factor_weights.json"
 WEB_DIR = ROOT / "web"
 WEB_DATA_DIR = WEB_DIR / "data"
 
-# 数据区间：首版覆盖最近约 3.5 年，并预留 60 个交易日以上的因子预热窗口。
-HISTORY_START = "2022-09-01"
+# 数据区间：v0.4 起扩展至 2017-01-01，覆盖 2018 熊市、2019-2021 结构牛、2022-2024 调整与 2025-2026 修复，
+# 并预留 60 个交易日以上的因子预热窗口。
+HISTORY_START = "2017-01-01"
 # 增量更新时回看天数（覆盖节假日与复权修正）
 INCREMENTAL_LOOKBACK_DAYS = 12
 

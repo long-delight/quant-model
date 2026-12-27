@@ -650,3 +650,18 @@ select { width: auto; }
   #bt-grid-table { min-width: 600px; }
   #bt-ic-table { min-width: 560px; }
 }
+
+/* 因子复核表 */
+#bt-review-table { min-width: 980px; }
+#bt-yearly-table { min-width: 1360px; }
+#bt-def-notes { color: var(--muted); }
+#bt-review-summary .sum-value { font-family: var(--mono); letter-spacing: 0; }
+@media (max-width: 700px) {
+  #bt-review-table { min-width: 760px; }
+  #bt-yearly-table { min-width: 1100px; }
+}
+
+#bt-phase-table { min-width: 980px; }
+@media (max-width: 700px) {
+  #bt-phase-table { min-width: 760px; }
+}

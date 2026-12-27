@@ -16,7 +16,7 @@
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="brand-text">
         <h1>大A个人量化工作台</h1>
-        <p>多因子打分 · 复盘 · 严谨回测 · 离线优先</p>
+        <p>多因子 · 复盘 · 回测 · 因子复核 · 离线优先</p>
       </div>
     </div>
     <div class="top-status" id="top-status" aria-live="polite"></div>
@@ -256,9 +256,23 @@
           <div class="table-wrap"><table class="data-table bt-table" id="bt-grid-table"></table></div>
         </div>
         <div class="card">
+          <h3>调仓相位敏感性（主板 · 等权，同一策略仅平移首次调仓日）</h3>
+          <p class="muted small" id="bt-phase-note">—</p>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-phase-table"></table></div>
+        </div>
+        <div class="card">
           <h3>因子 IC 衰减与多重检验</h3>
           <p class="muted small" id="bt-ic-note">—</p>
           <div class="table-wrap"><table class="data-table bt-table" id="bt-ic-table"></table></div>
+        </div>
+        <div class="card" id="bt-review-card">
+          <h3>因子复核：方向、年度稳定性与市场状态（5 日 IC）</h3>
+          <p class="muted small" id="bt-review-note">—</p>
+          <div class="summary-grid" id="bt-review-summary" style="margin-top:9px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))"></div>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-review-table"></table></div>
+          <h3 style="margin-top:14px;font-size:13px">年度 5 日 IC 与市场状态 IC（按当前打分方向；正=方向有效）</h3>
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-yearly-table"></table></div>
+          <div class="notes" id="bt-def-notes" style="margin-top:10px"></div>
         </div>
         <div class="card">
           <h3>当前权重（等权起步，可配置）</h3>

@@ -87,6 +87,11 @@ class BacktestConfig:
     icir_equal_blend: float = 0.5
     start_date: str | None = None
     min_factor_coverage: float = MIN_FACTOR_WEIGHT_COVERAGE
+    # 因子复核（v0.4）：前段判定方向、后段验证；市场状态按沪深300 60日涨跌幅划分
+    review_split_date: str = "2022-12-30"
+    review_horizon: int = 5
+    regime_band: float = 0.08
+    direction_t_threshold: float = 1.96
 
     def meta(self) -> dict:
         d = asdict(self)
@@ -386,11 +391,19 @@ def load_market_panel(
 
 
 # ====================================================================== 截面打分
-def score_cross_section(panel: MarketPanel, anchor_id: int, weights: dict[str, float], cfg: BacktestConfig):
+def score_cross_section(
+    panel: MarketPanel,
+    anchor_id: int,
+    weights: dict[str, float],
+    cfg: BacktestConfig,
+    directions: np.ndarray | None = None,
+):
     """在单个历史锚点复现现行打分：池内百分位、覆盖率门槛、风险过滤。
 
+    directions 默认用 panel.directions；因子复核可用另一组方向做候选配置对照。
     返回 (composite, eligible) 两个长度 N 的数组。
     """
+    dirs = panel.directions if directions is None else np.asarray(directions, dtype=np.int8)
     raw = panel.raw[anchor_id].astype(np.float64, copy=False)
     t = int(panel.anchor_idx[anchor_id])
     close = panel.close_[t].astype(np.float64, copy=False)
@@ -410,7 +423,7 @@ def score_cross_section(panel: MarketPanel, anchor_id: int, weights: dict[str, f
         df = pd.DataFrame(raw[idx], dtype="float64", columns=keys)
         r = df.rank(axis=0, pct=True, method="average").to_numpy(dtype=np.float64) * 100.0
         for fi in range(F):
-            if panel.directions[fi] < 0:
+            if dirs[fi] < 0:
                 r[:, fi] = 100.0 - r[:, fi]
         pct[idx] = r
 
@@ -496,6 +509,7 @@ def compute_factor_ic(panel: MarketPanel, *, progress: Progress = _noop) -> dict
     # ic20 缓存：供滚动 IC/IR 权重使用（股票池与 ETF 池分别计算）
     ic20_stock = np.full((A, F), np.nan, dtype=np.float64)
     ic20_etf = np.full((A, F), np.nan, dtype=np.float64)
+    ic5_all = np.full((A, F), np.nan, dtype=np.float64)  # 供因子复核按年份/市场状态切分
     ic_lists: dict[int, dict[str, list[tuple[float, int]]]] = {
         h: {k: [] for k in keys} for h in IC_HORIZONS
     }
@@ -523,6 +537,8 @@ def compute_factor_ic(panel: MarketPanel, *, progress: Progress = _noop) -> dict
                     if h == 20:
                         ic20_stock[a, fi] = ic
                         ic20_lists_stock[key].append(ic)
+                    if h == 5:
+                        ic5_all[a, fi] = ic
         # ETF 池 20 日 IC
         if t + 20 < T:
             fwd20 = panel.close_ffill[t + 20].astype(np.float64) / base_close - 1.0
@@ -614,6 +630,7 @@ def compute_factor_ic(panel: MarketPanel, *, progress: Progress = _noop) -> dict
         "multiple_testing": multiple_testing,
         "ic20_stock": ic20_stock,
         "ic20_etf": ic20_etf,
+        "ic5_all": ic5_all,
     }
 
 
@@ -1048,8 +1065,92 @@ def run_sensitivity(
     return {"summary": summary, "rows": rows}
 
 
+def run_phase_sensitivity(
+    panel: MarketPanel,
+    comp_eq: np.ndarray,
+    elig_eq: np.ndarray,
+    cfg: BacktestConfig,
+    *,
+    progress: Progress = _noop,
+) -> dict:
+    """调仓相位敏感性：同一策略仅平移首次调仓锚点（0..stride-1），观察结果是否依赖某一条日期路径。"""
+    stride = max(1, int(round(cfg.rebalance_days / cfg.anchor_step)))
+    A = len(panel.anchor_dates)
+    dates = np.array(panel.anchor_dates, dtype=object)
+    rows = []
+    for phase in range(stride):
+        sched = list(range(phase, A, stride))
+        if len(sched) < 3:
+            continue
+        res = simulate_portfolio(
+            panel, sched, _compute_targets_equal(panel, comp_eq, elig_eq, sched, "main", cfg.top_k), "main", cfg
+        )
+        full = compute_metrics(res["equity"], res["bench"])
+        val_sched = [i for i in sched if dates[i] > cfg.review_split_date]
+        val_metrics: dict = {}
+        val_stats: dict = {}
+        if len(val_sched) >= 2:
+            res_v = simulate_portfolio(
+                panel,
+                val_sched,
+                _compute_targets_equal(panel, comp_eq, elig_eq, val_sched, "main", cfg.top_k),
+                "main",
+                cfg,
+            )
+            val_metrics = _round_metrics(compute_metrics(res_v["equity"], res_v["bench"]))
+            val_stats = {
+                "start": panel.calendar[int(panel.anchor_idx[val_sched[0]])],
+                "rebalances": len(val_sched),
+                "costs": _safe_float(res_v["costs"], 2),
+            }
+        rows.append(
+            {
+                "phase": int(phase),
+                "first_signal": panel.anchor_dates[sched[0]],
+                "rebalances": len(sched),
+                "full": _round_metrics(full),
+                "validation": val_metrics,
+                "validation_stats": val_stats,
+            }
+        )
+
+    def _metric_range(field: str, metric: str):
+        vals = [r[field].get(metric) for r in rows if r.get(field, {}).get(metric) is not None]
+        if not vals:
+            return {}
+        return {
+            "min": min(vals),
+            "max": max(vals),
+            "mean": _safe_float(float(np.mean(vals)), 4),
+            "median": _safe_float(float(np.median(vals)), 4),
+            "positive_count": int(sum(1 for v in vals if v > 0)),
+            "n": len(vals),
+        }
+
+    val_excess = _metric_range("validation", "excess_annualized_return")
+    val_ann = _metric_range("validation", "annualized_return")
+    full_excess = _metric_range("full", "excess_annualized_return")
+    summary = {
+        "pool": "main",
+        "strategy": "equal",
+        "rebalance_days": cfg.rebalance_days,
+        "n_phases": len(rows),
+        "validation_start_rule": f"信号日 > {cfg.review_split_date}（2023-01 起）",
+        "validation_excess": val_excess,
+        "validation_annual": val_ann,
+        "full_excess": full_excess,
+        "note": "调仓相位=把每 20 个交易日一次的调仓日程在 4 个周度锚点间平移；基本面完全相同，仅首次调仓日不同。区间越宽说明结果越依赖单一路径、稳健性越差。",
+    }
+    progress(
+        "[回测] 调仓相位敏感性：后段年化超额范围 "
+        f"{(val_excess.get('min') or 0)*100:.1f}% ~ {(val_excess.get('max') or 0)*100:.1f}%，"
+        f"为正 {val_excess.get('positive_count', 0)}/{val_excess.get('n', 0)} 个相位"
+    )
+    return {"summary": summary, "rows": rows}
+
+
 # ====================================================================== 主流程
-def _overfitting_summary(strategies: dict, sensitivity: dict, factor_ic: dict) -> dict:
+def _overfitting_summary(strategies: dict, sensitivity: dict, factor_ic: dict, phase_sens: dict | None = None) -> dict:
     rows = []
     for pool in POOLS:
         for strat in ("equal", "icir"):
@@ -1074,11 +1175,7 @@ def _overfitting_summary(strategies: dict, sensitivity: dict, factor_ic: dict) -
             )
     mt = factor_ic["multiple_testing"]
     sens = sensitivity["summary"]
-    return {
-        "rows": rows,
-        "parameter_sensitivity": sens,
-        "multiple_testing": mt,
-        "checks": [
+    checks = [
             {
                 "name": "样本外评估",
                 "detail": "按调仓日时间前60%/后40%切分；全区间与样本外分别报告，IC/IR权重只用滚动历史。",
@@ -1099,7 +1196,34 @@ def _overfitting_summary(strategies: dict, sensitivity: dict, factor_ic: dict) -
                 "detail": "标的池为当前在市证券，未含已退市/历史ST状态；结果可能偏乐观。",
                 "status": "warn",
             },
-        ],
+        ]
+    if phase_sens:
+        ps = phase_sens.get("summary", {})
+        ve = ps.get("validation_excess", {})
+        fe = ps.get("full_excess", {})
+        checks.append(
+            {
+                "name": "调仓相位敏感性",
+                "detail": (
+                    f"主板等权 {ps.get('n_phases', 0)} 个调仓相位：后段（2023-01 起）年化超额范围 "
+                    f"{(ve.get('min') or 0)*100:.1f}% ~ {(ve.get('max') or 0)*100:.1f}%（为正 {ve.get('positive_count', 0)}/{ve.get('n', 0)}）；"
+                    f"全区间范围 {(fe.get('min') or 0)*100:.1f}% ~ {(fe.get('max') or 0)*100:.1f}%（为正 {fe.get('positive_count', 0)}/{fe.get('n', 0)}，均值 {(fe.get('mean') or 0)*100:.1f}%）。"
+                ),
+                "status": (
+                    "good"
+                    if (ve.get("positive_count", 0) >= max(1, (ve.get("n", 1) * 3) // 4)
+                        and fe.get("positive_count", 0) >= max(1, (fe.get("n", 1) * 3) // 4)
+                        and ((ve.get("max") or 0) - (ve.get("min") or 0)) <= 0.05)
+                    else "warn"
+                ),
+            }
+        )
+    return {
+        "rows": rows,
+        "parameter_sensitivity": sens,
+        "phase_sensitivity": phase_sens["summary"] if phase_sens else None,
+        "multiple_testing": mt,
+        "checks": checks,
     }
 
 
@@ -1127,6 +1251,14 @@ def run_backtest(
     factor_ic = compute_factor_ic(panel, progress=progress)
     ic20_stock = factor_ic.pop("ic20_stock")
     ic20_etf = factor_ic.pop("ic20_etf")
+    ic5_all = factor_ic.pop("ic5_all")
+
+    # 2.5) 因子复核：前段判方向、后段验证、年度/市场状态、定义诊断
+    from .factor_review import build_factor_review  # 局部导入，避免模块循环依赖
+
+    factor_review = build_factor_review(
+        panel, ic5_all, weights_cfg, comp_eq, elig_eq, cfg, progress=progress
+    )
 
     # 3) 默认调仓计划
     sched = schedule_anchor_ids(panel, cfg.rebalance_days, cfg.anchor_step)
@@ -1164,11 +1296,12 @@ def run_backtest(
     progress("[回测] 计算历史胜率（周度锚点 TopK，5/10/20 日相对沪深300）...")
     win_rate = compute_win_rates(panel, comp_eq, elig_eq, cfg.top_k, cfg)
 
-    # 7) 参数敏感性
+    # 7) 参数敏感性 & 调仓相位敏感性
     sensitivity = run_sensitivity(panel, comp_eq, elig_eq, cfg, progress=progress)
+    phase_sens = run_phase_sensitivity(panel, comp_eq, elig_eq, cfg, progress=progress)
 
     # 8) 汇总
-    overfit = _overfitting_summary(strategies, sensitivity, factor_ic)
+    overfit = _overfitting_summary(strategies, sensitivity, factor_ic, phase_sens)
     main_eq_full = strategies["main"]["equal"]["metrics"]["full"]
     main_eq_oos = strategies["main"]["equal"]["metrics"]["out_of_sample"]
     report = {
@@ -1181,6 +1314,7 @@ def run_backtest(
             "backtest_start": panel.calendar[int(panel.anchor_idx[0])],
             "backtest_end": panel.calendar[-1],
             "warmup_anchors": len(panel.anchor_dates),
+            "n_anchors": len(panel.anchor_dates),
             "n_codes": len(panel.codes),
             "n_main": int((panel.pools == "main").sum()),
             "n_chinext": int((panel.pools == "chinext").sum()),
@@ -1205,7 +1339,9 @@ def run_backtest(
         "strategies": strategies,
         "win_rate": win_rate,
         "parameter_sensitivity": sensitivity,
+        "phase_sensitivity": phase_sens,
         "factor_ic": factor_ic,
+        "factor_review": factor_review,
         "overfitting": overfit,
         "method_notes": [
             "执行：信号在交易日收盘后生成，下一交易日开盘成交；T+1；停牌（无K线或成交量为0）与开盘涨跌停不可成交；默认每20个交易日调仓，等权持有各池前5名。",
@@ -1214,12 +1350,16 @@ def run_backtest(
             "样本切分：按调仓日时间前60%为样本内评估区间、后40%为样本外评估区间；滚动IC/IR权重只使用当前信号日已实现的过去20日IC，并50%收缩到等权，从未使用未来收益。",
             "历史胜率：周度锚点各池前5名，信号日收盘至第h个交易日收盘的等权收益减同期沪深300；超额>0为胜；给出信号日胜率与Wilson 95%区间，并另报非重叠子样本胜率（h=10每2个锚点、h=20每4个锚点）。胜率为信号统计、未扣交易成本，且周度信号与月度组合调仓并不相同，不能直接与组合净值收益互换。",
             "参数敏感性：主板等权，TopK∈{3,5,8,10} × 调仓间隔∈{10,20,40} 个交易日，共12组；不据此反向优选参数。",
+            "调仓相位敏感性：保持每20个交易日调仓不变，仅把首次调仓锚点在 0~3 四个周度锚点间平移，重跑4条路径；若后段年化超额范围很宽，说明结果高度依赖单一路径、稳健性不足。",
+            "因子复核：前段（2017-05~2022-12）判定方向、后段（2023-01起）只验证；后段曾被 v0.3 使用，不是首次盲测。IC 已按当前打分方向调整；建议方向只用于候选对照，不自动改配置。",
             "因子IC：18因子在股票池的1/5/10/20日截面Spearman秩相关，已乘以打分方向（正值=按当前打分方向有效，负值=当前方向相反）；多重检验用Bonferroni（18因子，双侧α=0.05）阈值，5日IC为主检验（周度锚点不重叠）。",
             "基准：沪深300指数（sh000300）收盘价；组合首日归一化，基准同日归一化。",
         ],
         "limitations": [
-            "仅前复权日线：涨跌停以开盘相对前一可得收盘的涨跌幅近似判断（主板/ETF 10%、创业板 20%，容差0.3个百分点），无法精确到分、也不能识别除权日；成交约束可能偏严或偏松。",
-            "幸存者偏差：标的池来自当前证券列表与当前ST状态，未包含已退市证券与历史时点ST状态；结果倾向于偏乐观。",
+            "只前复权日线：涨跌停以开盘相对前一可得收盘的涨跌幅近似判断（主板/ETF 10%、创业板 20%，容差0.3个百分点），无法精确到分、也不能识别除权日；成交约束可能偏严或偏松。",
+            "幸存者偏差：标的池来自当前证券列表与当前ST状态，未包含已退市证券与历史时点ST状态；2017-2026 长样本的幸存者偏差比 2023-2026 更严重（期间退市/被并购股票不在库中），早期结果可能明显偏乐观。",
+            "调仓相位高度敏感：对同一组信号，仅平移首次调仓日就可能让后段收益从显著为负变为显著为正；单一路径的回测结果不能作为有效性证据，需结合相位范围与参数网格判断。",
+            "因子复核只说明历史关系与方向稳定性，不保证未来；因子 IC 改善不等于 TopK 等权组合收益改善（本次候选方向后段平均 IC 提升、但后段组合收益反而更差，见因子复核）。",
             "上市交易日数按库内K线根数近似；历史区间起始于2022-09-01，前80个交易日仅用于因子预热。",
             "免费接口无SLA；停牌期间按最后可得收盘价估值；前复权价格隐含分红再投资，未单独处理现金分红/配股。",
             "胜率统计基于周度信号，10/20日持有窗口存在重叠，普通t值与Wilson区间可能偏窄；已附非重叠子样本结果供对照。",
