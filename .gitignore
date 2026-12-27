@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 本地数据（体积大、可重建，不提交）
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/cache/
+data/reports/
+data/screenshots/
+data/coverage_report.json
+
+# 内部工作记录 / 素材（不公开推送）
+.workbuddy/
+开发资源/
+
+# 本地密钥（如后续接入 API）
+.env
+.env.*
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 生成的静态数据（由 `python -m quantlab build-web` 重新生成；保留 web/data 目录）
+# web/data/bundle.js  -- 如需离线直接打开站点，请保留生成后的文件；默认不做版本控制
+web/data/bundle.js
+web/data/*.json

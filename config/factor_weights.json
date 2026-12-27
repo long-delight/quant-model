@@ -1,0 +1,24 @@
+{
+  "_comment": "因子权重（首版等权起步）。weight=0 可暂时关闭某因子；新增因子默认权重 1.0。修改后重新运行 python -m quantlab score && python -m quantlab build-web。",
+  "updated_at": "2026-12-26 22:33:52",
+  "factors": {
+    "position": 1.0,
+    "volume": 1.0,
+    "momentum": 1.0,
+    "volatility": 1.0,
+    "bias": 1.0,
+    "oversold": 1.0,
+    "trend": 1.0,
+    "trend_stock": 1.0,
+    "price_volume": 1.0,
+    "lower_shadow": 1.0,
+    "ma5_pressure_days": 1.0,
+    "reversion20": 1.0,
+    "low_vol": 1.0,
+    "pv_corr": 1.0,
+    "vol_shrink": 1.0,
+    "ret5_rev": 1.0,
+    "low_upper_shadow": 1.0,
+    "amp_compress": 1.0
+  }
+}

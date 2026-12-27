@@ -1,0 +1,66 @@
+name: refresh-quant-dashboard
+
+# 说明：
+# - 推送到 GitHub 并在仓库 Settings -> Pages 选择 Source: GitHub Actions 后生效。
+# - 默认北京时间周一至周五 18:30 盘后运行；也可在 Actions 页面手动触发。
+# - 使用 actions/cache 复用 data/quant.db，避免每次全量重拉（缓存失效时会自动全量）。
+# - 免费账号的 GitHub Pages 需要公开仓库；若仓库必须私有，请改用 Cloudflare Pages 等
+#   支持私有仓库的免费静态托管（代码不变，仍部署 web/ 目录）。
+on:
+  schedule:
+    - cron: "30 10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore local SQLite cache
+        uses: actions/cache@v4
+        with:
+          path: data/quant.db
+          key: quant-db-${{ github.run_id }}
+          restore-keys: |
+            quant-db-
+
+      - name: Refresh data / score / build static site
+        run: python -m quantlab refresh --workers 8
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    needs: refresh
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

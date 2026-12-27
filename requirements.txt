@@ -1,0 +1,6 @@
+# 个人 A 股量化工作台（首版）依赖
+akshare>=1.20
+pandas>=2.0
+numpy>=1.24
+requests>=2.31
+pytest>=7.0

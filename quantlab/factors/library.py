@@ -1,0 +1,534 @@
+"""首批日线量价因子（2026-12-26 首版）。
+
+来源：
+- 朋友模板截图中的因子（position/volume/momentum/.../ma5_pressure_days）
+- 图 4 中只给名称的因子，按业界通用定义先行实现，统一标注 provisional=True，
+  待拿到原始定义后再校准。
+
+所有函数接收按 trade_date 升序的 DataFrame（至少含 open/high/low/close/volume/amount），
+返回最新交易日的因子原始值（float 或 None）。打分阶段再做截面百分位标准化。
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pandas as pd
+
+from .registry import register_factor
+
+
+def _num(df: pd.DataFrame) -> pd.DataFrame:
+    cols = ["open", "high", "low", "close", "volume", "amount"]
+    sub = df[cols]
+    if not all(pd.api.types.is_numeric_dtype(sub[c]) for c in cols):
+        sub = sub.apply(pd.to_numeric, errors="coerce")
+    return sub.dropna(subset=["close"])
+
+
+def _last(s: pd.Series) -> float:
+    v = s.iloc[-1]
+    return float(v) if pd.notna(v) else float("nan")
+
+
+def _clip(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return float(min(hi, max(lo, x)))
+
+
+# 1. position 位置 -----------------------------------------------------------
+@register_factor(
+    key="position",
+    label="60日位置",
+    category="位置",
+    direction=1,
+    source="模板因子",
+    description="现价在近 60 日高低区间中的位置，越靠近区间低位得分越高（越低吸）。",
+    formula="100 - (close - LLV(low,60)) / (HHV(high,60) - LLV(low,60)) * 100",
+    provisional=False,
+    min_bars=60,
+)
+def factor_position(df: pd.DataFrame) -> float | None:
+    d = _num(df).tail(60)
+    if len(d) < 60:
+        return None
+    low60, high60 = float(d["low"].min()), float(d["high"].max())
+    if high60 <= low60:
+        return 50.0
+    raw = 100.0 - (float(d["close"].iloc[-1]) - low60) / (high60 - low60) * 100.0
+    return _clip(raw)
+
+
+# 2. volume 量能 -------------------------------------------------------------
+@register_factor(
+    key="volume",
+    label="量能",
+    category="量能",
+    direction=1,
+    source="模板因子",
+    description="今日量比：1 倍给 50 分、3 倍给 100 分（黄金区），缩量或放天量打折。",
+    formula="量比=今日成交量/前5日均量；≤1: 50r；1~3: 50+(r-1)*25；3~5: 100-(r-3)*10；>5: 最低降至50；截断 0~100",
+    provisional=True,
+    min_bars=8,
+)
+def factor_volume(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 7:
+        return None
+    prev5 = float(d["volume"].iloc[-6:-1].mean())
+    today = float(d["volume"].iloc[-1])
+    if prev5 <= 0 or today <= 0:
+        return None
+    r = today / prev5
+    if r <= 1:
+        raw = 50.0 * r
+    elif r <= 3:
+        raw = 50.0 + (r - 1.0) * 25.0
+    elif r <= 5:
+        raw = 100.0 - (r - 3.0) * 10.0
+    else:
+        raw = max(50.0, 100.0 - (r - 3.0) * 10.0)
+    return _clip(raw)
+
+
+# 3. momentum 动量 -----------------------------------------------------------
+@register_factor(
+    key="momentum",
+    label="动量",
+    category="动量",
+    direction=1,
+    source="模板因子",
+    description="20 日涨幅越高得分越高；MACD 柱为正再加 10 分。",
+    formula="50 + 20日涨幅(%)×5 + (MACD柱>0 ? 10 : 0)；20日涨幅=(close/close[-20]-1)*100；截断 0~100",
+    provisional=True,
+    min_bars=27,
+)
+def factor_momentum(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 27:
+        return None
+    close = d["close"]
+    ret20 = (float(close.iloc[-1]) / float(close.iloc[-21]) - 1.0) * 100.0
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    dif = ema12 - ema26
+    dea = dif.ewm(span=9, adjust=False).mean()
+    hist = float((dif - dea).iloc[-1])
+    raw = 50.0 + ret20 * 5.0 + (10.0 if hist > 0 else 0.0)
+    return _clip(raw)
+
+
+# 4. volatility 波动 ---------------------------------------------------------
+@register_factor(
+    key="volatility",
+    label="低波动",
+    category="波动",
+    direction=1,
+    source="模板因子",
+    description="ATR 占价格比越低得分越高（100 - ATR%×12）。",
+    formula="ATR14(简单均值)/close*100 为 ATR%；100 - ATR%×12；截断 0~100",
+    provisional=True,
+    min_bars=16,
+)
+def factor_volatility(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 15:
+        return None
+    high, low, close = d["high"], d["low"], d["close"]
+    prev = close.shift(1)
+    tr = pd.concat([high - low, (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1)
+    atr = float(tr.tail(14).mean())
+    c = float(close.iloc[-1])
+    if c <= 0 or not math.isfinite(atr):
+        return None
+    atr_pct = atr / c * 100.0
+    return _clip(100.0 - atr_pct * 12.0)
+
+
+# 5. bias 超跌 ---------------------------------------------------------------
+@register_factor(
+    key="bias",
+    label="MA20超跌",
+    category="超跌",
+    direction=1,
+    source="模板因子",
+    description="现价低于 MA20 的幅度越大得分越高；高于 MA20 时该项为 50 分。",
+    formula="50 + max(0, (MA20-close)/MA20*100) × 8；截断 0~100",
+    provisional=True,
+    min_bars=20,
+)
+def factor_bias(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 20:
+        return None
+    ma20 = float(d["close"].tail(20).mean())
+    c = float(d["close"].iloc[-1])
+    if ma20 <= 0:
+        return None
+    neg = max(0.0, (ma20 - c) / ma20 * 100.0)
+    return _clip(50.0 + neg * 8.0)
+
+
+# 6. oversold 超卖 -----------------------------------------------------------
+@register_factor(
+    key="oversold",
+    label="RSI6超卖",
+    category="超跌",
+    direction=1,
+    source="模板因子",
+    description="RSI6 越低越超卖，得分 = 100 - RSI6。",
+    formula="RSI6 = 100 - 100/(1+平均涨幅/平均跌幅)（Wilder 平滑）；100 - RSI6",
+    provisional=False,
+    min_bars=8,
+)
+def factor_oversold(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 7:
+        return None
+    close = d["close"]
+    delta = close.diff()
+    gain = delta.clip(lower=0)
+    loss = (-delta.clip(upper=0))
+    avg_gain = gain.ewm(alpha=1 / 6, adjust=False, min_periods=6).mean().iloc[-1]
+    avg_loss = loss.ewm(alpha=1 / 6, adjust=False, min_periods=6).mean().iloc[-1]
+    if pd.isna(avg_gain) or pd.isna(avg_loss):
+        return None
+    if avg_loss == 0 and avg_gain == 0:
+        rsi = 50.0
+    elif avg_loss == 0:
+        rsi = 100.0
+    else:
+        rsi = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return _clip(100.0 - rsi)
+
+
+# 7. trend 趋势 --------------------------------------------------------------
+@register_factor(
+    key="trend",
+    label="趋势",
+    category="趋势",
+    direction=1,
+    source="模板因子",
+    description="均线多头、站上 MA20、MA20 上行、乖离健康四项合成。",
+    formula="均线多头(MA5>MA10>MA20)30 + close>MA20 20 + MA20较5日前上行 30 + 0≤乖离≤8% 20；0~100",
+    provisional=True,
+    min_bars=25,
+)
+def factor_trend(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 25:
+        return None
+    close = d["close"]
+    ma5 = close.rolling(5).mean()
+    ma10 = close.rolling(10).mean()
+    ma20 = close.rolling(20).mean()
+    c = float(close.iloc[-1])
+    score = 0.0
+    if ma5.iloc[-1] > ma10.iloc[-1] > ma20.iloc[-1]:
+        score += 30.0
+    if c > float(ma20.iloc[-1]):
+        score += 20.0
+    if float(ma20.iloc[-1]) > float(ma20.iloc[-6]):
+        score += 30.0
+    bias_pct = (c / float(ma20.iloc[-1]) - 1.0) * 100.0
+    if 0.0 <= bias_pct <= 8.0:
+        score += 20.0
+    return _clip(score)
+
+
+# 8. trend_stock 趋势形态 ----------------------------------------------------
+@register_factor(
+    key="trend_stock",
+    label="趋势形态",
+    category="趋势",
+    direction=1,
+    source="模板因子",
+    description="MA20/MA60 上行 + 底部抬升 + 重心上移四项合成。",
+    formula="MA20较5日前上行 25 + MA60较10日前上行 25 + 近20日最低>前20日最低 25 + 近10日均价>前10日均价 25",
+    provisional=True,
+    min_bars=80,
+)
+def factor_trend_stock(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 80:
+        return None
+    close = d["close"]
+    ma20 = close.rolling(20).mean()
+    ma60 = close.rolling(60).mean()
+    score = 0.0
+    if float(ma20.iloc[-1]) > float(ma20.iloc[-6]):
+        score += 25.0
+    if float(ma60.iloc[-1]) > float(ma60.iloc[-11]):
+        score += 25.0
+    low_recent = float(d["low"].iloc[-20:].min())
+    low_prior = float(d["low"].iloc[-40:-20].min())
+    if low_recent > low_prior:
+        score += 25.0
+    if float(close.iloc[-10:].mean()) > float(close.iloc[-20:-10].mean()):
+        score += 25.0
+    return _clip(score)
+
+
+# 9. price_volume 量价 -------------------------------------------------------
+@register_factor(
+    key="price_volume",
+    label="量价配合",
+    category="量价",
+    direction=1,
+    source="模板因子",
+    description="OBV 站上 20 日均线、且近 5 日上涨日成交量不小于下跌日成交量。",
+    formula="OBV>OBV_MA20 得 50 分；近5日上涨日成交量之和≥下跌日成交量之和 得 50 分",
+    provisional=True,
+    min_bars=25,
+)
+def factor_price_volume(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 25:
+        return None
+    close, volume = d["close"], d["volume"]
+    direction = np.sign(close.diff().fillna(0.0))
+    obv = (direction * volume).cumsum()
+    obv_ma20 = obv.rolling(20).mean()
+    score = 0.0
+    if float(obv.iloc[-1]) > float(obv_ma20.iloc[-1]):
+        score += 50.0
+    last5 = d.tail(5)
+    diff = last5["close"].diff()
+    up_vol = float(last5.loc[diff > 0, "volume"].sum())
+    down_vol = float(last5.loc[diff < 0, "volume"].sum())
+    if up_vol >= down_vol:
+        score += 50.0
+    return _clip(score)
+
+
+# 10. lower_shadow 探底回升 --------------------------------------------------
+@register_factor(
+    key="lower_shadow",
+    label="探底回升",
+    category="形态",
+    direction=1,
+    source="模板因子",
+    description="近 20 日出现「长下影线 + 收盘收回」的天数 × 25，最高 100 分。",
+    formula="长下影线：下影线/振幅≥45% 且 close≥open；近20日天数×25，截断 100",
+    provisional=True,
+    min_bars=20,
+)
+def factor_lower_shadow(df: pd.DataFrame) -> float | None:
+    d = _num(df).tail(20)
+    if len(d) < 20:
+        return None
+    rng = d["high"] - d["low"]
+    lower = d[["open", "close"]].min(axis=1) - d["low"]
+    cond = (rng > 0) & (lower / rng >= 0.45) & (d["close"] >= d["open"])
+    cnt = int(cond.sum())
+    return _clip(cnt * 25.0)
+
+
+# 11. ma5_pressure_days ------------------------------------------------------
+@register_factor(
+    key="ma5_pressure_days",
+    label="MA5压制天数",
+    category="风险",
+    direction=-1,
+    source="模板因子",
+    description="连续收盘跌破 MA5 的天数；>5 天视为回避信号（方向为越低越好）。",
+    formula="从最新交易日向前，统计连续 close < MA5 的天数（上限 20 日）",
+    provisional=False,
+    min_bars=6,
+)
+def factor_ma5_pressure_days(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 6:
+        return None
+    close = d["close"]
+    ma5 = close.rolling(5).mean()
+    count = 0
+    for i in range(1, min(len(d), 20) + 1):
+        c = close.iloc[-i]
+        m = ma5.iloc[-i]
+        if pd.isna(m):
+            break
+        if c < m:
+            count += 1
+        else:
+            break
+    return float(count)
+
+
+# 12. reversion20 20日低位反转 -----------------------------------------------
+@register_factor(
+    key="reversion20",
+    label="20日低位反转",
+    category="反转",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="20 日反转：过去 20 日跌幅越大，原始值越高。",
+    formula="-(close/close[-20]-1)*100",
+    provisional=True,
+    min_bars=21,
+)
+def factor_reversion20(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 21:
+        return None
+    close = d["close"]
+    return float(-(float(close.iloc[-1]) / float(close.iloc[-21]) - 1.0) * 100.0)
+
+
+# 13. low_vol 低波动 ---------------------------------------------------------
+@register_factor(
+    key="low_vol",
+    label="低波动",
+    category="波动",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="近 20 日日收益率标准差越低越好（首版用总波动代理，未做特质波动回归）。",
+    formula="-std(ret20) * 100",
+    provisional=True,
+    min_bars=21,
+)
+def factor_low_vol(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 21:
+        return None
+    ret = d["close"].pct_change().dropna().tail(20)
+    if len(ret) < 20:
+        return None
+    return float(-ret.std(ddof=0) * 100.0)
+
+
+# 14. pv_corr 量价低相关 -----------------------------------------------------
+@register_factor(
+    key="pv_corr",
+    label="量价低相关",
+    category="量价",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="近 20 日收盘价与成交量的相关系数越低越好。",
+    formula="-corr(close, volume, 20)",
+    provisional=True,
+    min_bars=21,
+)
+def factor_pv_corr(df: pd.DataFrame) -> float | None:
+    d = _num(df).tail(20)
+    if len(d) < 20:
+        return None
+    x, y = d["close"].to_numpy(dtype=float), d["volume"].to_numpy(dtype=float)
+    if np.std(x) == 0 or np.std(y) == 0:
+        return None
+    return float(-np.corrcoef(x, y)[0, 1])
+
+
+# 15. vol_shrink 缩量蓄势 ----------------------------------------------------
+@register_factor(
+    key="vol_shrink",
+    label="缩量蓄势",
+    category="量能",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="近 5 日均量相对此前 20 日均量越低越好（缩量）。",
+    formula="-(mean(volume,5) / mean(volume, 前20日))",
+    provisional=True,
+    min_bars=26,
+)
+def factor_vol_shrink(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 26:
+        return None
+    v = d["volume"]
+    recent = float(v.iloc[-5:].mean())
+    prior = float(v.iloc[-25:-5].mean())
+    if prior <= 0:
+        return None
+    return float(-(recent / prior))
+
+
+# 16. ret5_rev 5日超短线反转 -------------------------------------------------
+@register_factor(
+    key="ret5_rev",
+    label="5日反转",
+    category="反转",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="过去 5 日跌幅越大，原始值越高。",
+    formula="-(close/close[-5]-1)*100",
+    provisional=True,
+    min_bars=6,
+)
+def factor_ret5_rev(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 6:
+        return None
+    close = d["close"]
+    return float(-(float(close.iloc[-1]) / float(close.iloc[-6]) - 1.0) * 100.0)
+
+
+# 17. low_upper_shadow 低上影线防派发 ---------------------------------------
+@register_factor(
+    key="low_upper_shadow",
+    label="低上影线",
+    category="形态",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="近 20 日上影线占振幅比例的平均值越低越好（防冲高派发）。",
+    formula="-mean(upper_shadow/range, 20) * 100；上影线=high-max(open,close)",
+    provisional=True,
+    min_bars=20,
+)
+def factor_low_upper_shadow(df: pd.DataFrame) -> float | None:
+    d = _num(df).tail(20)
+    if len(d) < 20:
+        return None
+    rng = d["high"] - d["low"]
+    upper = d["high"] - d[["open", "close"]].max(axis=1)
+    ratio = upper[rng > 0] / rng[rng > 0]
+    if ratio.empty:
+        return None
+    return float(-ratio.mean() * 100.0)
+
+
+# 18. amp_compress 振幅收敛蓄势 ----------------------------------------------
+@register_factor(
+    key="amp_compress",
+    label="振幅收敛",
+    category="波动",
+    direction=1,
+    source="图4因子（标准口径暂定）",
+    description="近 10 日平均振幅相对近 60 日平均振幅越低越好（波动收敛）。",
+    formula="-(mean(amp,10) / mean(amp,60))；amp=(high-low)/close",
+    provisional=True,
+    min_bars=61,
+)
+def factor_amp_compress(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 61:
+        return None
+    close = d["close"].replace(0, np.nan)
+    amp = (d["high"] - d["low"]) / close
+    a10 = float(amp.tail(10).mean())
+    a60 = float(amp.tail(60).mean())
+    if not np.isfinite(a60) or a60 <= 0:
+        return None
+    return float(-(a10 / a60))
+
+
+# 计划中（尚未实现）的因子元数据：用于前端“因子清单”展示与后续排期。
+PLANNED_FACTORS: list[dict] = [
+    {"key": "recognition", "label": "辨识度", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "最大连板×30 + 涨停天数×4；窗口待校准"},
+    {"key": "control", "label": "控盘度", "category": "资金", "source": "模板因子", "needs": "六维明细（截图缺失）", "note": "上表六维合成，待补定义"},
+    {"key": "first_board", "label": "首板埋伏", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "近5天无板+无连板史+低位+缩量+试盘+企稳"},
+    {"key": "dragon_pullback", "label": "龙回头", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "≥4连板→≥2日下跌清洗→低点不破企稳，且非A杀"},
+    {"key": "fund_flow", "label": "资金流", "category": "资金", "source": "模板因子", "needs": "主力资金流历史", "note": "50 + 主力净流入(亿)×20"},
+    {"key": "dragon_tiger", "label": "龙虎榜", "category": "资金", "source": "模板因子", "needs": "龙虎榜历史", "note": "50 + 上榜次数×15 + 净买(亿)×20"},
+    {"key": "fundamental", "label": "基本面", "category": "基本面", "source": "模板因子", "needs": "财务/估值（PIT）", "note": "业绩增速 0~50 + ROE 0~25 + PE 估值 0~25"},
+    {"key": "margin_risk", "label": "杠杆风险", "category": "风险", "source": "模板因子", "needs": "融资余额历史", "note": "融资余额环比×6 + 超50亿部分×0.3（方向待定义）"},
+    {"key": "size_elasticity", "label": "中小盘弹性", "category": "规模", "source": "图4因子", "needs": "市值/成交额", "note": "待定义公式"},
+    {"key": "vol_stability", "label": "量能控盘稳定", "category": "量能", "source": "图4因子", "needs": "成交量（可下批）", "note": "量能稳定性代理"},
+    {"key": "neg_skew20", "label": "低偏度防追高", "category": "形态", "source": "图4因子", "needs": "日线（可下批）", "note": "-偏度(收益,20)"},
+    {"key": "contrarian_up", "label": "阴线洗盘度", "category": "形态", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
+    {"key": "sector_catchup", "label": "主线行业补涨", "category": "板块", "source": "图4因子", "needs": "概念板块成分/行情", "note": "需概念板块数据"},
+    {"key": "amihud_illiq", "label": "Amihud弹性", "category": "流动性", "source": "图4因子", "needs": "日线（可下批）", "note": "mean(|ret|/amount,20)"},
+    {"key": "overnight_momentum", "label": "隔夜抢筹", "category": "量价", "source": "图4因子", "needs": "日线（可下批）", "note": "隔夜跳空收益动量"},
+    {"key": "dn_vol_absorb", "label": "阴线承接", "category": "量价", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
+    {"key": "low_downside_vol", "label": "下行半方差保护", "category": "风险", "source": "图4因子", "needs": "日线（可下批）", "note": "-下行半方差"},
+    {"key": "pos60_low", "label": "60日箱体低位", "category": "位置", "source": "图4因子", "needs": "日线", "note": "与 position 口径重叠，暂缓"},
+]

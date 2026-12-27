@@ -1,0 +1,11 @@
+"""个人 A 股量化工作台（首版）。
+
+模块划分：
+- quantlab.data    数据源适配、SQLite 存储、标的池过滤
+- quantlab.factors 因子注册表与首批日线量价因子
+- quantlab.scoring 截面标准化、多因子打分与排名
+- quantlab.review  市场广度、涨停/连板梯队估算、每日复盘数据
+- quantlab.web_build 生成静态站点数据（bundle.js，可 file:// 直接打开）
+"""
+
+__version__ = "0.1.0"

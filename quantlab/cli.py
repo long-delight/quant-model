@@ -1,0 +1,191 @@
+"""命令行入口：python -m quantlab <command>。"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from . import __version__
+from .config import DB_PATH, ROOT, WEB_DIR, WEIGHTS_PATH, load_weights
+from .data import store
+from .data.pipeline import load_coverage_report, update_market_data
+from .factors import get_factors
+from .scoring import run_scoring
+from .web_build import build_web
+
+
+def _p(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def cmd_init_weights(args: argparse.Namespace) -> int:
+    if WEIGHTS_PATH.exists() and not args.force:
+        _p(f"权重文件已存在：{WEIGHTS_PATH}（使用 --force 覆盖）")
+        return 0
+    factors = get_factors()
+    payload = {
+        "_comment": "因子权重（首版等权起步）。weight=0 可暂时关闭某因子；新增因子默认权重 1.0。修改后重新运行 python -m quantlab score && python -m quantlab build-web。",
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "factors": {f.key: 1.0 for f in factors},
+    }
+    WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    WEIGHTS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _p(f"已写入 {WEIGHTS_PATH}（{len(factors)} 个因子，等权=1.0）")
+    return 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    report = update_market_data(
+        DB_PATH,
+        start_date=args.start,
+        end_date=args.end,
+        full=args.full,
+        limit_stocks=args.limit_stocks,
+        limit_etfs=args.limit_etfs,
+        workers=args.workers,
+        with_etf=not args.no_etf,
+        progress=_p,
+    )
+    if report.get("failed_count"):
+        _p(f"[提示] {report['failed_count']} 只标的拉取失败，重跑 update 会自动重试。")
+    return 0
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    conn = store.connect(DB_PATH)
+    try:
+        summary = run_scoring(conn, progress=_p)
+        _p(json.dumps({k: summary[k] for k in ("trade_date", "scored_count", "pool_counts", "elapsed_sec")}, ensure_ascii=False))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_build_web(args: argparse.Namespace) -> int:
+    conn = store.connect(DB_PATH)
+    try:
+        info = build_web(conn)
+    finally:
+        conn.close()
+    _p(
+        f"静态数据已生成：{info['bundle']}（{info['bundle_bytes']/1024:.0f} KB），"
+        f"交易日 {info['trade_date']}，标的 {info['stocks']} 只，明细 {info['details']} 只。"
+    )
+    _p(f"双击打开：{WEB_DIR / 'index.html'}")
+    return 0
+
+
+def cmd_refresh(args: argparse.Namespace) -> int:
+    if not args.skip_fetch:
+        cmd_update(args)
+    if not args.skip_score:
+        cmd_score(args)
+    if not args.skip_web:
+        cmd_build_web(args)
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    _p(f"quantlab {__version__} | 数据文件 {DB_PATH}")
+    if not DB_PATH.exists():
+        _p("数据库不存在，请先运行：python -m quantlab refresh")
+        return 0
+    report = load_coverage_report()
+    if report:
+        _p(
+            "行情覆盖: "
+            f"最新交易日 {report.get('latest_trade_date')}，日线 {report.get('bar_rows', 0)} 行 / "
+            f"{report.get('bar_dates', 0)} 个交易日，可打分 {report.get('ready_for_scoring', 0)} 只，"
+            f"拉取失败 {report.get('failed_count', 0)} 只"
+        )
+    conn = store.connect(DB_PATH)
+    try:
+        summary_raw = store.get_meta(conn, "scoring_summary")
+        if summary_raw:
+            s = json.loads(summary_raw)
+            _p(
+                f"最新打分: 交易日 {s.get('trade_date')}，标的 {s.get('scored_count')} 只，"
+                f"因子 {s.get('factor_count')} 个，耗时 {s.get('elapsed_sec')}s，分池 {s.get('pool_counts')}"
+            )
+        else:
+            _p("尚未打分，请运行：python -m quantlab score")
+    finally:
+        conn.close()
+    weights = load_weights()
+    _p(f"权重文件: {WEIGHTS_PATH}（{len(weights)} 个因子）")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import http.server
+    import socketserver
+
+    directory = str(WEB_DIR)
+    handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=directory, **k)  # noqa: E731
+    with socketserver.TCPServer((args.host, args.port), handler) as httpd:
+        _p(f"本地预览: http://127.0.0.1:{args.port}  (Ctrl+C 退出)")
+        if args.host == "0.0.0.0":
+            _p("已监听 0.0.0.0：同一 Wi-Fi 下的手机可用电脑局域网 IP + 端口访问（注意防火墙）。")
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            _p("已退出")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="quantlab", description="个人 A 股量化工作台 CLI（首版）")
+    parser.add_argument("--version", action="version", version=f"quantlab {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init-weights", help="生成默认因子权重文件（等权）")
+    p.add_argument("--force", action="store_true", help="覆盖已有权重文件")
+    p.set_defaults(func=cmd_init_weights)
+
+    def add_update_args(p: argparse.ArgumentParser, allow_skip: bool = False):
+        p.add_argument("--start", default="2022-09-01", help="历史起始日期（默认 2022-09-01，含因子预热）")
+        p.add_argument("--end", default=None, help="截止日期（默认今天/最新交易日）")
+        p.add_argument("--full", action="store_true", help="重新拉取完整区间（复权修正时用）")
+        p.add_argument("--limit-stocks", type=int, default=0, help="仅拉取前 N 只股票（联调/试跑；0=全部）")
+        p.add_argument("--limit-etfs", type=int, default=0, help="仅拉取前 N 只 ETF（0=全部）")
+        p.add_argument("--workers", type=int, default=6, help="并发线程数（默认 6，礼貌请求）")
+        p.add_argument("--no-etf", action="store_true", help="跳过 ETF 列表与行情")
+        if allow_skip:
+            p.add_argument("--skip-fetch", action="store_true", help="跳过行情拉取，直接用本地库打分/生成页面")
+            p.add_argument("--skip-score", action="store_true", help="跳过打分")
+            p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
+
+    p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
+    add_update_args(p)
+    p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("score", help="仅运行多因子打分")
+    p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
+    p.set_defaults(func=cmd_build_web)
+
+    p = sub.add_parser("refresh", help="一键：更新行情 -> 多因子打分 -> 生成静态站点数据")
+    add_update_args(p, allow_skip=True)
+    p.set_defaults(func=cmd_refresh)
+
+    p = sub.add_parser("status", help="查看数据覆盖与打分状态")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("serve", help="本地 HTTP 预览 web/（手机同 Wi-Fi 可访问）")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.set_defaults(func=cmd_serve)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

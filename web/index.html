@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0a0f17" />
+  <title>大A个人量化工作台 · 多因子打分与盘后复盘</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="brand-text">
+        <h1>大A个人量化工作台</h1>
+        <p>多因子打分 · 盘后复盘 · 本地离线优先</p>
+      </div>
+    </div>
+    <div class="top-status" id="top-status" aria-live="polite"></div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="功能分区">
+    <button class="tab active" role="tab" aria-selected="true" data-tab="tab-1"><i>01</i>选股打分</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-2"><i>02</i>大盘广度 &amp; 板块</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-3"><i>03</i>个股K线 &amp; 买卖点</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-4"><i>04</i>滚动回测 &amp; 因子优化</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-5"><i>05</i>实时监控 &amp; AI研判</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-6"><i>06</i>当日研判模拟</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-7"><i>07</i>涨停梯队 &amp; 连板</button>
+  </nav>
+
+  <main class="content">
+    <div id="data-error" class="notice danger hidden"></div>
+
+    <!-- 01 选股打分 -->
+    <section class="panel active" id="tab-1" role="tabpanel" aria-label="选股打分">
+      <div class="section-head">
+        <div>
+          <h2>多因子选股打分</h2>
+          <p class="muted" id="scores-subtitle">—</p>
+        </div>
+        <div class="head-chips" id="scores-head-chips"></div>
+      </div>
+
+      <div class="summary-grid" id="score-summary"></div>
+
+      <div class="picks" id="top-picks"></div>
+
+      <div class="toolbar">
+        <div class="seg" id="pool-toggle" role="group" aria-label="标的池">
+          <button class="seg-btn active" data-pool="main">主板 主选池</button>
+          <button class="seg-btn" data-pool="chinext">创业板 参考池</button>
+          <button class="seg-btn" data-pool="etf">ETF 池</button>
+        </div>
+        <label class="check"><input type="checkbox" id="only-eligible" checked /> 仅显示可执行（剔除风险标记）</label>
+        <div class="search-wrap">
+          <input id="search-input" type="search" placeholder="搜索代码 / 名称" autocomplete="off" />
+        </div>
+        <select id="sort-select" aria-label="排序">
+          <option value="rank">按综合排名</option>
+          <option value="score">按综合得分</option>
+          <option value="pct_desc">按涨跌幅降序</option>
+          <option value="pct_asc">按涨跌幅升序</option>
+          <option value="amount">按成交额降序</option>
+        </select>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" id="scores-table">
+          <thead>
+            <tr>
+              <th>排名</th>
+              <th>代码 / 名称</th>
+              <th class="hide-sm">板块</th>
+              <th class="num hide-sm">最新价</th>
+              <th class="num">涨跌幅</th>
+              <th class="num hide-sm">成交额</th>
+              <th class="num hide-sm">换手</th>
+              <th class="score-col">综合分</th>
+              <th>风险标记</th>
+            </tr>
+          </thead>
+          <tbody id="scores-tbody"></tbody>
+        </table>
+      </div>
+      <div class="load-more-row">
+        <span class="muted" id="scores-count"></span>
+        <button class="btn ghost" id="load-more" type="button">加载更多</button>
+      </div>
+
+      <details class="fold" id="factor-fold">
+        <summary>因子清单与权重（已实现 <span id="factor-count-inline"></span>）</summary>
+        <div class="fold-body">
+          <p class="muted small">权重可在 <code>config/factor_weights.json</code> 中逐项调整（设 0 可暂时关闭某因子）；修改后重新运行刷新命令即可。首版为等权起步，后续用滚动 IC/IR 或样本外验证再定权。</p>
+          <div class="factor-grid" id="factor-list"></div>
+          <h3 class="subhead">规划中因子（尚未接入数据源或定义待校准）</h3>
+          <div class="planned-list" id="planned-list"></div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 02 大盘广度 & 板块 -->
+    <section class="panel" id="tab-2" role="tabpanel" aria-label="大盘广度与板块">
+      <div class="section-head">
+        <div>
+          <h2>大盘广度 &amp; 板块热点</h2>
+          <p class="muted" id="market-subtitle">—</p>
+        </div>
+        <div class="head-chips" id="market-head-chips"></div>
+      </div>
+      <div class="summary-grid" id="market-summary"></div>
+      <div class="two-col">
+        <div class="card">
+          <h3>分市场广度</h3>
+          <div id="breadth-by-board"></div>
+        </div>
+        <div class="card">
+          <h3>情绪读数</h3>
+          <div id="sentiment-read"></div>
+        </div>
+      </div>
+      <div class="card placeholder-card" id="sector-placeholder"></div>
+      <div class="notes" id="market-notes"></div>
+    </section>
+
+    <!-- 03 个股K线 & 买卖点 -->
+    <section class="panel" id="tab-3" role="tabpanel" aria-label="个股K线与买卖点">
+      <div class="section-head">
+        <div>
+          <h2>个股K线 &amp; 买卖点</h2>
+          <p class="muted">分区已预留 · 下阶段按步骤实现</p>
+        </div>
+        <span class="badge plan">规划中</span>
+      </div>
+      <div class="roadmap-grid">
+        <div class="card">
+          <h3>下阶段：日线 K 线 + 买卖点多指标</h3>
+          <ul class="check-list">
+            <li>个股日线 K 线、成交量与均线（数据已在本地 SQLite）</li>
+            <li>多指标加权买卖点打分 + 历史胜率（5/10/20 日，滚动样本外）</li>
+            <li>与选股池联动，从选股榜单直接进入个股详情</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>后置：5m 做T参考</h3>
+          <ul class="check-list muted">
+            <li>分钟线仅作参考展示，首版不纳入回测与信号计算</li>
+            <li>待日线买卖点与回测稳定后再评估分钟数据源与更新方式</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 滚动回测 & 因子优化 -->
+    <section class="panel" id="tab-4" role="tabpanel" aria-label="滚动回测与因子优化">
+      <div class="section-head">
+        <div>
+          <h2>滚动回测 &amp; 因子持续优化</h2>
+          <p class="muted">分区已预留 · 严谨回测模块下阶段接入</p>
+        </div>
+        <span class="badge plan">规划中</span>
+      </div>
+      <div class="card">
+        <h3>严谨回测口径（尚未运行，不展示任何虚构绩效）</h3>
+        <div class="tiny-grid">
+          <div><b>样本外</b><span>时间切分 / 滚动窗口；权重与阈值只在样本内拟合</span></div>
+          <div><b>交易成本</b><span>佣金万2.5最低5元、印花税0.05%、过户费0.001%、滑点0.1%</span></div>
+          <div><b>A股约束</b><span>T+1、涨跌停/停牌不可成交、整手100股、5万元账户可买性</span></div>
+          <div><b>过拟合检验</b><span>参数敏感性、因子 IC 衰减、多重检验 / 样本外稳定性</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>当前权重（等权起步，可配置）</h3>
+        <div id="weights-mini"></div>
+      </div>
+    </section>
+
+    <!-- 05 实时监控 & AI -->
+    <section class="panel" id="tab-5" role="tabpanel" aria-label="实时监控与AI研判">
+      <div class="section-head">
+        <div>
+          <h2>实时行情监控 &amp; AI 研判</h2>
+          <p class="muted">首版不接入 AI / 实时监控（按你的确认：后续再加入）</p>
+        </div>
+        <span class="badge plan">规划中</span>
+      </div>
+      <div class="card placeholder-card">
+        <h3>已预留的接入位</h3>
+        <p>后续可在此接入：盘中异动 / 价格与信号告警、AI 盘后复盘摘要、AI 因子解释与参数建议。首版保持纯本地规则与统计口径，避免额外 API 费用与被“调参”结果误导。</p>
+      </div>
+    </section>
+
+    <!-- 06 当日研判模拟 -->
+    <section class="panel" id="tab-6" role="tabpanel" aria-label="当日研判模拟">
+      <div class="section-head">
+        <div>
+          <h2>当日研判模拟</h2>
+          <p class="muted">模拟盘后置 · 离线模拟、不接券商、不接实盘</p>
+        </div>
+        <span class="badge plan">后置</span>
+      </div>
+      <div class="card placeholder-card">
+        <h3>首版不实现</h3>
+        <p>模拟盘将按 T+1、涨跌停、停牌、佣金/印花税/过户费、整手与资金约束做离线撮合，并与回测共用成交口径。当前保留页面入口，待前序模块稳定后再开发。</p>
+      </div>
+    </section>
+
+    <!-- 07 涨停梯队 -->
+    <section class="panel" id="tab-7" role="tabpanel" aria-label="涨停梯队与连板">
+      <div class="section-head">
+        <div>
+          <h2>涨停梯队 &amp; 连板（估算）</h2>
+          <p class="muted" id="ladder-subtitle">—</p>
+        </div>
+        <div class="head-chips" id="ladder-head-chips"></div>
+      </div>
+      <div class="card">
+        <div id="ladder-groups"></div>
+      </div>
+      <div class="card">
+        <details class="fold">
+          <summary>跌停股（<span id="limit-down-count">0</span> 只，估算）</summary>
+          <div class="fold-body" id="limit-down-list"></div>
+        </details>
+      </div>
+      <div class="card">
+        <h3>板块梯队与老龙追踪（概念板块）</h3>
+        <div class="placeholder-inline" id="ladder-sector-placeholder"></div>
+      </div>
+      <div class="notes" id="ladder-notes"></div>
+    </section>
+
+    <footer class="footer" id="footer"></footer>
+  </main>
+
+  <!-- 个股因子明细弹层 -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="modal-title">—</h3>
+          <p class="muted small" id="modal-sub">—</p>
+        </div>
+        <button class="icon-btn" id="modal-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="data/bundle.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

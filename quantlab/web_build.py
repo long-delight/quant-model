@@ -1,0 +1,178 @@
+"""把 SQLite 中的最新结果导出为静态站点可直接加载的数据包。
+
+关键点：生成 `web/data/bundle.js`（`window.QUANT_DATA = {...}`），使用 <script> 加载，
+因此本地 `file://` 双击 `web/index.html` 也能正常显示，不需要起服务器。
+同时输出 `web/data/latest.json` 便于排查与二次使用。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+
+import pandas as pd
+
+from .config import (
+    TOP_CHINEXT,
+    TOP_ETF,
+    TOP_MAIN,
+    WEB_DATA_DIR,
+)
+from .data import store
+from .factors.library import PLANNED_FACTORS
+from .review import build_market_review
+from .scoring import resolve_weights
+
+
+def _jloads(value, default):
+    if value is None:
+        return default
+    try:
+        return json.loads(value)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def build_bundle(conn: sqlite3.Connection) -> dict:
+    trade_date = store.get_meta(conn, "scoring_trade_date") or store.get_meta(conn, "latest_trade_date")
+    if not trade_date:
+        raise RuntimeError("数据库为空：请先执行 refresh（更新数据并打分）")
+
+    coverage = _jloads(store.get_meta(conn, "coverage_report"), {})
+    scoring = _jloads(store.get_meta(conn, "scoring_summary"), {})
+    weights, weight_rows = resolve_weights()
+    weight_map = {r["key"]: r for r in weight_rows}
+
+    meta_factors = []
+    for f in scoring.get("factor_metadata") or []:
+        item = dict(f)
+        w = weight_map.get(f["key"], {"weight": 1.0, "weight_norm": 1.0})
+        item["weight"] = round(float(w["weight"]), 4)
+        item["weight_norm"] = round(float(w["weight_norm"]), 6)
+        meta_factors.append(item)
+
+    # 全量打分（紧凑字段）+ 明细（仅各池头部 eligible 标的）
+    q = """
+    SELECT sc.code, s.name, sc.pool, s.board, s.etf_category, s.latest_close AS close,
+           s.pct_chg, s.amount, s.turnover, sc.composite, sc.rank, sc.n_factors,
+           sc.weight_coverage, sc.flags, sc.eligible
+    FROM scores sc JOIN securities s ON s.code = sc.code
+    WHERE sc.trade_date = ?
+    ORDER BY CASE sc.pool WHEN 'main' THEN 0 WHEN 'chinext' THEN 1 ELSE 2 END, sc.rank
+    """
+    df = pd.read_sql_query(q, conn, params=(trade_date,))
+    stocks = []
+    for r in df.itertuples(index=False):
+        stocks.append(
+            {
+                "c": r.code,
+                "n": r.name,
+                "p": r.pool,
+                "b": r.board,
+                "ec": r.etf_category if pd.notna(r.etf_category) else None,
+                "cl": round(float(r.close), 3) if pd.notna(r.close) else None,
+                "pc": round(float(r.pct_chg), 2) if pd.notna(r.pct_chg) else None,
+                "am": round(float(r.amount) / 1e8, 2) if pd.notna(r.amount) else None,
+                "to": round(float(r.turnover) * 100, 2) if pd.notna(r.turnover) else None,
+                "sc": round(float(r.composite), 2),
+                "rk": int(r.rank),
+                "nf": int(r.n_factors),
+                "wc": round(float(r.weight_coverage), 3),
+                "el": int(r.eligible),
+                "fl": r.flags or "",
+            }
+        )
+
+    limits = {"main": TOP_MAIN, "chinext": TOP_CHINEXT, "etf": TOP_ETF}
+    detail_codes: list[str] = []
+    for pool, n in limits.items():
+        top = df[(df["pool"] == pool) & (df["eligible"] == 1)].sort_values("rank").head(n)
+        detail_codes.extend(top["code"].tolist())
+
+    details: dict[str, dict] = {}
+    if detail_codes:
+        ph = ",".join(["?"] * len(detail_codes))
+        fv = conn.execute(
+            f"SELECT code, factor, raw, score FROM factor_values WHERE trade_date=? AND code IN ({ph})",
+            (trade_date, *detail_codes),
+        ).fetchall()
+        for r in fv:
+            if r["raw"] is None and r["score"] is None:
+                continue
+            d = details.setdefault(r["code"], {})
+            d[r["factor"]] = {
+                "raw": None if r["raw"] is None else round(float(r["raw"]), 4),
+                "score": None if r["score"] is None else round(float(r["score"]), 2),
+            }
+
+    market = build_market_review(conn, trade_date)
+    top_main = [s for s in stocks if s["p"] == "main" and s["el"] == 1][:10]
+    top_chinext = [s for s in stocks if s["p"] == "chinext" and s["el"] == 1][:5]
+    top_etf = [s for s in stocks if s["p"] == "etf" and s["el"] == 1][:5]
+
+    flag_labels = {
+        "ma5_pressure_gt5": "MA5压制>5天（模板回避信号）",
+        "lot_over_40pct": "一手金额超过账户40%（5万元账户）",
+    }
+
+    payload = {
+        "meta": {
+            "title": "大A个人量化工作台",
+            "subtitle": "多因子打分 · 行情复盘 · 离线优先（首版）",
+            "version": "0.1.0",
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "trade_date": trade_date,
+            "mode": "本地离线 · 首版未接入 AI / 实盘",
+            "disclaimer": "仅用于个人量化研究与学习，不构成投资建议，不荐股、不代下单、不承诺收益。历史统计不代表未来表现。",
+            "flag_labels": flag_labels,
+            "coverage": coverage,
+            "scoring": {
+                k: v for k, v in scoring.items() if k not in ("factor_metadata", "planned_factors")
+            },
+        },
+        "factors": {"implemented": meta_factors, "planned": PLANNED_FACTORS},
+        "scores": {
+            "date": trade_date,
+            "weights": weight_rows,
+            "top": {"main": TOP_MAIN, "chinext": TOP_CHINEXT, "etf": TOP_ETF},
+            "stocks": stocks,
+            "details": details,
+        },
+        "market": market,
+        "review": {
+            "date": trade_date,
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "top_main": top_main,
+            "top_chinext": top_chinext,
+            "top_etf": top_etf,
+            "notes": [
+                "首版复盘覆盖：行情广度、涨停/跌停与连板梯队（估算）、多因子选股名单。",
+                "概念板块资金流、轮动强度与板块梯队：下阶段接入，当前页面中标注为规划中。",
+                "个人交易日志复盘：按用户确认暂不做（仅市场每日复盘）。",
+            ],
+        },
+    }
+    return payload
+
+
+def write_bundle(payload: dict) -> dict:
+    WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    json_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    bundle = "window.QUANT_DATA = " + json_text + ";\n"
+    (WEB_DATA_DIR / "bundle.js").write_text(bundle, encoding="utf-8")
+    (WEB_DATA_DIR / "latest.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {
+        "bundle": str(WEB_DATA_DIR / "bundle.js"),
+        "latest_json": str(WEB_DATA_DIR / "latest.json"),
+        "bundle_bytes": len(bundle.encode("utf-8")),
+        "stocks": len(payload["scores"]["stocks"]),
+        "details": len(payload["scores"]["details"]),
+        "trade_date": payload["meta"]["trade_date"],
+    }
+
+
+def build_web(conn: sqlite3.Connection) -> dict:
+    payload = build_bundle(conn)
+    return write_bundle(payload)
