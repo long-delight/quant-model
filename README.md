@@ -198,6 +198,7 @@ python -m venv .venv
 - **Pages**：已开启，Source = **GitHub Actions**（`build_type=workflow`），HTTPS 强制开启。
 - **Actions**：`.github/workflows/refresh.yml` 处于 active；默认每个工作日北京时间 18:30（UTC 10:30）运行，也可在 Actions 页手动触发（`workflow_dispatch`）。
 - **首次验证**：手动触发运行 <https://github.com/long-delight/quant-model/actions/runs/52052215857> 成功（refresh + deploy 两个 job 均 success，约 8 分钟）；线上 `index.html`、`assets/*`、`data/bundle.js` 均返回 200，数据日 2026-12-25。
+- **v0.2 概念板块上线验证（2026-12-27）**：推送 `d7227e6` 后手动触发运行 <https://github.com/long-delight/quant-model/actions/runs/52059184466> 成功（refresh + deploy 约 3.5 分钟，命中数据库缓存）；线上 `bundle.js` 约 1.32 MB、version=0.2.0，`market.sectors.available=true`、`source=ths`、387 个概念（主题 371 / 风格情绪 16）、`ret20_available=true`；线上页面已包含概念资金流/涨跌幅排名/轮动强度三榜、全量表与 Tab7 板块轮动梯队（当前领涨股）。
 - **缓存**：工作流缓存 `data/quant.db`（使用 `actions/cache`，每次以 `quant-db-<run_id>` 保存、按 `quant-db-` 恢复最近一份）；首次或缓存失效时自动全量重拉（约 5~10 分钟）。
 - **本地兜底（A 方案）**：云端失败时，本地 `python -m quantlab refresh` 仍可生成同一份静态站点；把 `web/` 发到手机或本地打开即可。
 - **说明**：GitHub Free 的 Pages 要求公开仓库（已选 Public）；`.gitignore` 已排除 `.workbuddy/`、`开发资源/`、`data/screenshots/`、`data/quant.db` 与 `web/data/*`，仓库只含源码/配置/测试/工作流，页面数据由 Actions 每次生成。
