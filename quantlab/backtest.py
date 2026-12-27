@@ -45,6 +45,7 @@ from .config import (
     MIN_FACTOR_WEIGHT_COVERAGE,
     MIN_LISTED_TRADING_DAYS,
     RISK_MA5_PRESSURE_DAYS,
+    V2_WEIGHTS_PATH,
 )
 from .data import store
 from .factor_panel import compute_factor_arrays
@@ -92,6 +93,7 @@ class BacktestConfig:
     review_horizon: int = 5
     regime_band: float = 0.08
     direction_t_threshold: float = 1.96
+    factor_set: str = "v1"  # v1=原始18因子基线；v2=去饱和连续化+分簇权重
 
     def meta(self) -> dict:
         d = asdict(self)
@@ -261,6 +263,7 @@ class MarketPanel:
     prev_close: np.ndarray       # (T, N) float32
     bench_close: np.ndarray      # (T,) float64
     bar_count_anchor: np.ndarray  # (A, N) int32
+    factor_set: str = "v1"
 
 
 def load_market_panel(
@@ -301,7 +304,7 @@ def load_market_panel(
     anchor_dates = [calendar[int(i)] for i in anchor_idx]
     A = len(anchor_dates)
 
-    factor_defs = get_factors()
+    factor_defs = get_factors(cfg.factor_set)
     factor_keys = [f.key for f in factor_defs]
     directions = np.array([f.direction for f in factor_defs], dtype=np.int8)
     F = len(factor_keys)
@@ -340,7 +343,7 @@ def load_market_panel(
             bar_count_anchor[valid, j] = cnt[pos_clip[valid]]
         if n < 20:
             continue
-        fac = compute_factor_arrays(o, h, l, c, v)
+        fac = compute_factor_arrays(o, h, l, c, v, version=cfg.factor_set)
         if valid.any():
             sel = pos_clip[valid]
             for fi, key in enumerate(factor_keys):
@@ -387,6 +390,7 @@ def load_market_panel(
         prev_close=prev_close,
         bench_close=bench_close,
         bar_count_anchor=bar_count_anchor,
+        factor_set=cfg.factor_set,
     )
 
 
@@ -501,7 +505,7 @@ def compute_factor_ic(panel: MarketPanel, *, progress: Progress = _noop) -> dict
     started = time.time()
     A, N, F = panel.raw.shape
     keys = panel.factor_keys
-    labels = {f.key: f.label for f in get_factors()}
+    labels = {f.key: f.label for f in get_factors(panel.factor_set)}
     stock_mask = ~panel.is_etf
     etf_mask = panel.is_etf
     T = len(panel.calendar)
@@ -1232,12 +1236,15 @@ def run_backtest(
     cfg: BacktestConfig | None = None,
     *,
     progress: Progress = _noop,
+    store_result: bool = True,
 ) -> dict:
     started = time.time()
     cfg = cfg or BacktestConfig()
     panel = load_market_panel(conn, cfg, progress=progress)
     keys = panel.factor_keys
-    weights_cfg, _weight_rows = resolve_weights()
+    weights_cfg, _weight_rows = resolve_weights(
+        get_factors(cfg.factor_set), V2_WEIGHTS_PATH if cfg.factor_set == "v2" else None
+    )
 
     # 1) 全锚点等权打分（现行权重）
     progress(f"[回测] 在 {len(panel.anchor_dates)} 个锚点复现截面打分 ...")
@@ -1366,25 +1373,27 @@ def run_backtest(
             "所有绩效/胜率均为历史统计与模型假设结果，不构成投资建议，不承诺未来收益。",
         ],
     }
-    store.set_meta(conn, "backtest_report", report)
-    store.set_meta(
-        conn,
-        "backtest_summary",
-        {
-            "generated_at": report["generated_at"],
-            "data_end": panel.calendar[-1],
-            "backtest_start": report["data"]["backtest_start"],
-            "split_date": split_date,
-            "top_k": cfg.top_k,
-            "rebalance_days": cfg.rebalance_days,
-            "main_equal_total": main_eq_full.get("total_return"),
-            "main_equal_ann": main_eq_full.get("annualized_return"),
-            "main_equal_excess": main_eq_full.get("excess_annualized_return"),
-            "main_equal_mdd": main_eq_full.get("max_drawdown"),
-            "main_equal_oos_excess": main_eq_oos.get("excess_annualized_return"),
-        },
-    )
-    conn.commit()
+    if store_result:
+        store.set_meta(conn, "backtest_report", report)
+        store.set_meta(
+            conn,
+            "backtest_summary",
+            {
+                "generated_at": report["generated_at"],
+                "factor_set": cfg.factor_set,
+                "data_end": panel.calendar[-1],
+                "backtest_start": report["data"]["backtest_start"],
+                "split_date": split_date,
+                "top_k": cfg.top_k,
+                "rebalance_days": cfg.rebalance_days,
+                "main_equal_total": main_eq_full.get("total_return"),
+                "main_equal_ann": main_eq_full.get("annualized_return"),
+                "main_equal_excess": main_eq_full.get("excess_annualized_return"),
+                "main_equal_mdd": main_eq_full.get("max_drawdown"),
+                "main_equal_oos_excess": main_eq_oos.get("excess_annualized_return"),
+            },
+        )
+        conn.commit()
     progress(
         f"[回测] 完成：主板等权 全区间年化 {main_eq_full.get('annualized_return', 0) * 100:.1f}% / "
         f"超额 {main_eq_full.get('excess_annualized_return', 0) * 100:.1f}%，"

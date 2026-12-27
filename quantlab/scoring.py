@@ -39,12 +39,12 @@ def _noop(msg: str) -> None:
     return None
 
 
-def resolve_weights() -> tuple[dict[str, float], list[dict]]:
-    """返回 (按因子键的权重, 标准化后的权重表)。"""
-    cfg = load_weights()
+def resolve_weights(factors=None, weights_path=None) -> tuple[dict[str, float], list[dict]]:
+    """返回 (按因子键的权重, 标准化后的权重表)。可按因子集/权重文件覆盖（v2 复核用）。"""
+    cfg = load_weights(weights_path)
     rows = []
     total = 0.0
-    for f in get_factors():
+    for f in (factors if factors is not None else get_factors()):
         w = float(cfg.get(f.key, 1.0))
         if w < 0:
             w = 0.0

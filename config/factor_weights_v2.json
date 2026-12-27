@@ -1,0 +1,25 @@
+{
+  "_comment": "v2 定义修订版权重：沿用 v1 等权（全部 1.0），用于隔离定义变化的影响。方向=沿用v1。方向校准与分簇权重只做过消融，不写入默认v2。",
+  "factor_set": "v2",
+  "updated_at": "2026-12-27",
+  "factors": {
+    "position": 1.0,
+    "volume": 1.0,
+    "momentum": 1.0,
+    "volatility": 1.0,
+    "bias": 1.0,
+    "oversold": 1.0,
+    "trend": 1.0,
+    "trend_stock": 1.0,
+    "price_volume": 1.0,
+    "lower_shadow": 1.0,
+    "ma5_pressure_days": 1.0,
+    "reversion20": 1.0,
+    "low_vol": 1.0,
+    "pv_corr": 1.0,
+    "vol_shrink": 1.0,
+    "ret5_rev": 1.0,
+    "low_upper_shadow": 1.0,
+    "amp_compress": 1.0
+  }
+}

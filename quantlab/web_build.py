@@ -108,6 +108,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
 
     market = build_market_review(conn, trade_date)
     backtest = _jloads(store.get_meta(conn, "backtest_report"), {"available": False, "reason": "尚未运行回测"})
+    factor_v2 = _jloads(store.get_meta(conn, "factor_v2_report"), {"available": False, "reason": "尚未运行 v2 定义验证"})
     top_main = [s for s in stocks if s["p"] == "main" and s["el"] == 1][:10]
     top_chinext = [s for s in stocks if s["p"] == "chinext" and s["el"] == 1][:5]
     top_etf = [s for s in stocks if s["p"] == "etf" and s["el"] == 1][:5]
@@ -120,7 +121,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
-            "subtitle": "多因子打分 · 复盘 · 概念板块 · 回测与因子复核 · 离线优先",
+            "subtitle": "多因子打分 · 复盘 · 概念板块 · 回测/因子复核/v2验证 · 离线优先",
             "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "trade_date": trade_date,
@@ -142,6 +143,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         },
         "market": market,
         "backtest": backtest,
+        "factor_v2": factor_v2,
         "review": {
             "date": trade_date,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

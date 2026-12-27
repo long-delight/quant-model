@@ -55,6 +55,7 @@
   const market = DATA.market || {};
   const review = DATA.review || {};
   const backtest = DATA.backtest || { available: false, reason: "尚未运行回测" };
+  const factorV2 = DATA.factor_v2 || { available: false, reason: "尚未运行 v2 因子定义验证" };
   const flagLabels = Object.assign({}, FLAG_FALLBACK, meta.flag_labels || {});
   const factorMeta = {};
   (factorsData.implemented || []).forEach((f) => { factorMeta[f.key] = f; });
@@ -1032,6 +1033,80 @@
       $("bt-def-notes").innerHTML =
         `<p><b>定义诊断</b></p>${findings}${corrLine}` +
         (fr.notes || []).map((x) => `<p>· ${esc(x)}</p>`).join("");
+    }
+
+    // 4.8) 因子定义 v2 验证（去饱和连续化，不替换 v1）
+    const v2 = factorV2 || {};
+    if (!v2.available) {
+      $("bt-v2-note").textContent = v2.reason || "尚未生成 v2 因子定义验证。";
+      $("bt-v2-badge").textContent = "暂无数据";
+      $("bt-v2-badge").className = "tag";
+      $("bt-v2-summary").innerHTML = "";
+      $("bt-v2-table").innerHTML = "";
+      $("bt-v2-defs").innerHTML = "";
+      $("bt-v2-notes").innerHTML = "";
+    } else {
+      const cmp = v2.comparison || {};
+      const dd = (cmp.default || {});
+      const v1d = dd.v1 || {}, v2d = dd.v2 || {};
+      const f1 = v1d.full || {}, f2 = v2d.full || {}, o1 = v1d.oos || {}, o2 = v2d.oos || {};
+      const ph = cmp.phase || {};
+      const pf1 = (ph.v1 || {}).full || {}, pf2 = (ph.v2 || {}).full || {};
+      const pv1 = (ph.v1 || {}).validation || {}, pv2 = (ph.v2 || {}).validation || {};
+      const icc = cmp.factor_ic || {};
+      const ic1 = icc.v1 || {}, ic2 = icc.v2 || {};
+      const sat1 = ((cmp.saturation_high || {}).v1) || [];
+      const sat2 = ((cmp.saturation_high || {}).v2) || [];
+      const cl1 = ((cmp.correlation_clusters || {}).v1) || [];
+      const cl2 = ((cmp.correlation_clusters || {}).v2) || [];
+      const verdict = v2.verdict || {};
+      const pass = verdict.result === "pass";
+      $("bt-v2-badge").textContent = verdict.label || "—";
+      $("bt-v2-badge").className = `tag ${pass ? "ok" : "warn"}`;
+      $("bt-v2-note").textContent = v2.design || "";
+      const v2Cards = [
+        { label: "默认路径 · 年化收益 v1 → v2", value: `${fmtSignedRatioPct(f1.annualized_return)} → ${fmtSignedRatioPct(f2.annualized_return)}`, note: `累计 ${fmtSignedRatioPct(f1.total_return)} → ${fmtSignedRatioPct(f2.total_return)}` },
+        { label: "默认路径 · 年化超额 v1 → v2", value: `${fmtSignedRatioPct(f1.excess_annualized_return)} → ${fmtSignedRatioPct(f2.excess_annualized_return)}`, note: `最大回撤 ${fmtSignedRatioPct(f1.max_drawdown)} → ${fmtSignedRatioPct(f2.max_drawdown)}` },
+        { label: "全区间相位平均超额 v1 → v2", value: `${fmtSignedRatioPct(pf1.mean)} → ${fmtSignedRatioPct(pf2.mean)}`, note: `为正相位 ${pf1.positive_count}/${pf1.n} → ${pf2.positive_count}/${pf2.n}；范围 ${fmtSignedRatioPct(pf1.min)}~${fmtSignedRatioPct(pf1.max)} → ${fmtSignedRatioPct(pf2.min)}~${fmtSignedRatioPct(pf2.max)}` },
+        { label: "后段(2023起)相位平均超额 v1 → v2", value: `${fmtSignedRatioPct(pv1.mean)} → ${fmtSignedRatioPct(pv2.mean)}`, note: `为正相位 ${pv1.positive_count}/${pv1.n} → ${pv2.positive_count}/${pv2.n}；范围 ${fmtSignedRatioPct(pv1.min)}~${fmtSignedRatioPct(pv1.max)} → ${fmtSignedRatioPct(pv2.min)}~${fmtSignedRatioPct(pv2.max)}` },
+      ];
+      $("bt-v2-summary").innerHTML = v2Cards.map((c) => `
+        <div class="sum-card">
+          <div class="sum-label">${esc(c.label)}</div>
+          <div class="sum-value" style="font-size:17px">${esc(c.value)}</div>
+          <div class="sum-note">${esc(c.note)}</div>
+        </div>`).join("");
+      const pctCell = (v, signed = true) => {
+        if (v == null || Number.isNaN(Number(v))) return "—";
+        return `<span class="${clsRatio(v)}">${signed ? fmtSignedRatioPct(v) : fmtRatioPct(v)}</span>`;
+      };
+      const numCell = (v, d = 2) => (v == null ? "—" : fmt(v, d));
+      const v2Rows = [
+        ["默认路径 · 年化收益", pctCell(f1.annualized_return), pctCell(f2.annualized_return)],
+        ["默认路径 · 年化超额", pctCell(f1.excess_annualized_return), pctCell(f2.excess_annualized_return)],
+        ["默认路径 · 最大回撤", pctCell(f1.max_drawdown), pctCell(f2.max_drawdown)],
+        ["默认路径 · Sharpe", numCell(f1.sharpe), numCell(f2.sharpe)],
+        ["样本外 · 年化超额", pctCell(o1.excess_annualized_return), pctCell(o2.excess_annualized_return)],
+        ["样本外 · 最大回撤", pctCell(o1.max_drawdown), pctCell(o2.max_drawdown)],
+        ["全区间 · 相位平均超额", `${pctCell(pf1.mean)} <span class="muted">(${pf1.positive_count}/${pf1.n} 正)</span>`, `${pctCell(pf2.mean)} <span class="muted">(${pf2.positive_count}/${pf2.n} 正)</span>`],
+        ["后段(2023起) · 相位平均超额", `${pctCell(pv1.mean)} <span class="muted">(${pv1.positive_count}/${pv1.n} 正)</span>`, `${pctCell(pv2.mean)} <span class="muted">(${pv2.positive_count}/${pv2.n} 正)</span>`],
+        ["5日 IC 正向显著 / 方向相反", `${esc(ic1.significant_5d_count)} / ${esc(ic1.wrong_direction_5d_count)}`, `${esc(ic2.significant_5d_count)} / ${esc(ic2.wrong_direction_5d_count)}`],
+        ["后段平均 5 日 IC（当前方向）", numCell(ic1.validation_mean_ic_current_dir, 4), numCell(ic2.validation_mean_ic_current_dir, 4)],
+        ["0/100 饱和≥20% 的因子数", esc(sat1.length), esc(sat2.length)],
+        ["高相关因子簇数量", esc(cl1.length), esc(cl2.length)],
+      ];
+      $("bt-v2-table").innerHTML = `<thead><tr><th>指标</th><th class="num">v1 基线</th><th class="num">v2 定义修订</th></tr></thead><tbody>${v2Rows.map((r) => `<tr><td>${r[0]}</td><td class="num">${r[1]}</td><td class="num">${r[2]}</td></tr>`).join("")}</tbody>`;
+      const defRows = (v2.definitions || []).map((d) => `<tr>
+        <td><span class="fw-name">${esc(d.label)}</span><span class="fw-key">${esc(d.key)}</span></td>
+        <td>${Number(d.direction) > 0 ? "+1 越高越好" : "-1 越低越好"}</td>
+        <td style="white-space:normal;min-width:260px">${esc(d.formula || "")}</td>
+        <td style="white-space:normal;min-width:260px">${esc(d.description || "")}</td>
+        <td>${d.provisional ? '<span class="tag warn">口径暂定</span>' : '<span class="tag ok">口径明确</span>'}</td>
+      </tr>`).join("");
+      $("bt-v2-defs").innerHTML = `<thead><tr><th>因子</th><th>方向</th><th>v2 公式 / 口径</th><th>说明</th><th>口径状态</th></tr></thead><tbody>${defRows}</tbody>`;
+      $("bt-v2-notes").innerHTML =
+        `<p><b>验证结论</b></p>${(v2.conclusions || []).map((x) => `<p>· ${esc(x)}</p>`).join("")}` +
+        (v2.notes || []).map((x) => `<p>· ${esc(x)}</p>`).join("");
     }
 
     // 5) 方法说明与局限

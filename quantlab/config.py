@@ -9,6 +9,7 @@ DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "quant.db"
 CONFIG_DIR = ROOT / "config"
 WEIGHTS_PATH = CONFIG_DIR / "factor_weights.json"
+V2_WEIGHTS_PATH = CONFIG_DIR / "factor_weights_v2.json"
 WEB_DIR = ROOT / "web"
 WEB_DATA_DIR = WEB_DIR / "data"
 
@@ -39,11 +40,12 @@ TOP_CHINEXT = 60
 TOP_ETF = 40
 
 
-def load_weights() -> dict[str, float]:
+def load_weights(path: Path | None = None) -> dict[str, float]:
     """读取因子权重配置；文件不存在时返回空字典（由打分模块按等权处理）。"""
-    if not WEIGHTS_PATH.exists():
+    p = Path(path) if path is not None else WEIGHTS_PATH
+    if not p.exists():
         return {}
-    raw = json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
+    raw = json.loads(p.read_text(encoding="utf-8"))
     # 允许 {"factors": {...}} 或直接 {factor: weight}
     factors = raw.get("factors", raw) if isinstance(raw, dict) else {}
     out: dict[str, float] = {}

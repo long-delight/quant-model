@@ -94,8 +94,13 @@ def compute_factor_arrays(
     low: np.ndarray,
     close: np.ndarray,
     volume: np.ndarray,
+    version: str = "v1",
 ) -> dict[str, np.ndarray]:
-    """对单只标的逐日计算全部已注册因子。"""
+    """对单只标的逐日计算全部已注册因子。version='v2' 时计算去饱和连续化的 v2 定义。"""
+    if str(version).lower() in ("v2", "2"):
+        from .factors.library_v2 import compute_factor_arrays_v2
+
+        return compute_factor_arrays_v2(open_, high, low, close, volume)
     open_ = np.asarray(open_, dtype=np.float64)
     high = np.asarray(high, dtype=np.float64)
     low = np.asarray(low, dtype=np.float64)

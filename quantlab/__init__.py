@@ -7,7 +7,8 @@
 - quantlab.review  市场广度、涨停/连板梯队估算、每日复盘数据
 - quantlab.backtest 历史因子面板、严谨滚动回测、历史胜率与过拟合检验
 - quantlab.factor_review 因子复核：方向判定/后段验证、年度与市场状态、定义诊断
+- quantlab.factor_v2_eval 因子定义 v2 消融验证（不覆盖 v1 基线）
 - quantlab.web_build 生成静态站点数据（bundle.js，可 file:// 直接打开）
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

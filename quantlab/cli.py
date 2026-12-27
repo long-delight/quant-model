@@ -136,6 +136,32 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_factor_v2(args: argparse.Namespace) -> int:
+    from .factor_v2_eval import run_v2_evaluation
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        report = run_v2_evaluation(conn, progress=_p)
+    finally:
+        conn.close()
+    _p(
+        json.dumps(
+            {
+                "result": report["verdict"]["result"],
+                "label": report["verdict"]["label"],
+                "checks": report["verdict"]["checks"],
+                "v1_default_excess": report["comparison"]["default"]["v1"]["full"]["excess_annualized_return"],
+                "v2_default_excess": report["comparison"]["default"]["v2"]["full"]["excess_annualized_return"],
+                "v1_phase_full_mean": report["comparison"]["phase"]["v1"]["full"].get("mean"),
+                "v2_phase_full_mean": report["comparison"]["phase"]["v2"]["full"].get("mean"),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_build_web(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -158,6 +184,8 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         cmd_score(args)
     if not getattr(args, "skip_backtest", False):
         cmd_backtest(args)
+        if not getattr(args, "skip_v2", False):
+            cmd_factor_v2(args)
     if not args.skip_web:
         cmd_build_web(args)
     return 0
@@ -209,6 +237,16 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("回测: 尚未运行，请运行：python -m quantlab backtest 或 refresh")
+        v2_raw = store.get_meta(conn, "factor_v2_summary")
+        if v2_raw:
+            v2s = json.loads(v2_raw)
+            _p(
+                f"v2因子定义: {v2s.get('label')}（默认路径超额 v1 {float(v2s.get('v1_full_excess') or 0)*100:+.2f}% → "
+                f"v2 {float(v2s.get('v2_full_excess') or 0)*100:+.2f}%；全区间相位均值 v1 "
+                f"{float(v2s.get('v1_phase_full_mean') or 0)*100:+.2f}% → v2 {float(v2s.get('v2_phase_full_mean') or 0)*100:+.2f}%）"
+            )
+        else:
+            _p("v2因子定义: 尚未验证，请运行：python -m quantlab factor-v2")
     finally:
         conn.close()
     weights = load_weights()
@@ -257,6 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-fetch", action="store_true", help="跳过行情拉取，直接用本地库打分/生成页面")
             p.add_argument("--skip-score", action="store_true", help="跳过打分")
             p.add_argument("--skip-backtest", action="store_true", help="跳过滚动回测（保留上一份回测报告）")
+            p.add_argument("--skip-v2", action="store_true", help="跳过 v2 因子定义验证（保留上一份 v2 对照）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -280,6 +319,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rebalance", type=int, default=20, help="调仓间隔（交易日，默认 20）")
     p.add_argument("--backtest-start", default=None, help="回测起始日期（默认预热后第一个锚点）")
     p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("factor-v2", help="运行因子定义 v2 的独立验证（不覆盖 v1 基线）")
+    p.set_defaults(func=cmd_factor_v2)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)

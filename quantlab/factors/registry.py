@@ -71,12 +71,17 @@ def register_factor(
     return deco
 
 
-def get_factors() -> list[FactorDef]:
+def get_factors(version: str = "v1") -> list[FactorDef]:
+    """返回因子定义列表；version="v2" 时返回去饱和连续化的修订版（不覆盖 v1）。"""
+    if str(version).lower() in ("v2", "2"):
+        from .library_v2 import V2_FACTORS
+
+        return list(V2_FACTORS)
     return list(REGISTRY.values())
 
 
-def factor_metadata() -> list[dict]:
-    return [f.meta() for f in REGISTRY.values()]
+def factor_metadata(version: str = "v1") -> list[dict]:
+    return [f.meta() for f in get_factors(version)]
 
 
 def compute_factors(df: pd.DataFrame) -> dict[str, float | None]:

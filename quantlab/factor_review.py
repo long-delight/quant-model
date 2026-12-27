@@ -178,7 +178,7 @@ def build_factor_review(
 ) -> dict:
     started = time.time()
     keys = panel.factor_keys
-    labels = {f.key: f.label for f in get_factors()}
+    labels = {f.key: f.label for f in get_factors(panel.factor_set)}
     dirs = panel.directions.astype(int)
     A, F = ic5_all.shape
     dates = np.array(panel.anchor_dates, dtype=object)
@@ -206,7 +206,8 @@ def build_factor_review(
         n_fin = int(finite.sum())
         missing = 1.0 - (n_fin / n_present) if n_present > 0 else None
         sat = None
-        if key in BOUNDED_100 and n_fin > 0:
+        bounded = BOUNDED_100 if getattr(panel, "factor_set", "v1") == "v1" else set()
+        if key in bounded and n_fin > 0:
             edge = finite & ((vals <= 1e-6) | (vals >= 100.0 - 1e-6))
             sat = float(edge.sum()) / n_fin
         diag[key] = {
@@ -397,7 +398,7 @@ def build_factor_review(
     if high_missing:
         txt = "、".join(f"{lab}({key}) {mr*100:.0f}%" for lab, key, mr in high_missing)
         findings.append(f"缺失率较高（≥15%）：{txt}。主要来自上市时间不足 80 个交易日的长窗口因子限制，需注意小样本/次新阶段的覆盖差异。")
-    provisional_cnt = sum(1 for f in get_factors() if f.provisional)
+    provisional_cnt = sum(1 for f in get_factors(panel.factor_set) if f.provisional)
     findings.append(
         f"定义来源核对：18 个因子中 {provisional_cnt} 个为『口径暂定』（朋友的截图未给完整公式，按业界通用口径实现），仅 {18 - provisional_cnt} 个为模板明确口径；拿到原始定义后应逐项校准。"
     )
