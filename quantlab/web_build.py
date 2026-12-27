@@ -12,6 +12,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from . import __version__
 from .config import (
     TOP_CHINEXT,
     TOP_ETF,
@@ -118,8 +119,8 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
-            "subtitle": "多因子打分 · 行情复盘 · 离线优先（首版）",
-            "version": "0.1.0",
+            "subtitle": "多因子打分 · 行情复盘 · 概念板块轮动 · 离线优先",
+            "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "trade_date": trade_date,
             "mode": "本地离线 · 首版未接入 AI / 实盘",
@@ -147,7 +148,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "top_etf": top_etf,
             "notes": [
                 "首版复盘覆盖：行情广度、涨停/跌停与连板梯队（估算）、多因子选股名单。",
-                "概念板块资金流、轮动强度与板块梯队：下阶段接入，当前页面中标注为规划中。",
+                "概念板块复盘：资金流、5/10/20日涨跌幅排名、轮动强度、板块领涨股（同花顺主源，东财降级）。",
                 "个人交易日志复盘：按用户确认暂不做（仅市场每日复盘）。",
             ],
         },

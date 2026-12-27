@@ -112,7 +112,7 @@ class TestScoringIntegration(unittest.TestCase):
         self.assertEqual(review["date"], self.trade_date)
         self.assertEqual(review["breadth"]["total"], 4)  # 600001/600002/300001/600004（次新也在市场广度，ST不在池）
         self.assertFalse(review["sectors"]["available"])
-        self.assertEqual(review["sectors"]["planned"][0], "概念板块资金流")
+        self.assertIn("概念板块", review["sectors"]["reason"])
 
     def test_weights_can_disable_factor(self):
         # 写入临时权重文件路径通过 monkeypatch 方式不可直接传，验证 resolve_weights 可读默认文件

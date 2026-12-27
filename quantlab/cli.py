@@ -46,10 +46,25 @@ def cmd_update(args: argparse.Namespace) -> int:
         limit_etfs=args.limit_etfs,
         workers=args.workers,
         with_etf=not args.no_etf,
+        with_concepts=not getattr(args, "no_concepts", False),
+        force_concepts=getattr(args, "force_concepts", False),
         progress=_p,
     )
     if report.get("failed_count"):
         _p(f"[提示] {report['failed_count']} 只标的拉取失败，重跑 update 会自动重试。")
+    return 0
+
+
+def cmd_concepts(args: argparse.Namespace) -> int:
+    from .concepts import refresh_concepts
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        summary = refresh_concepts(conn, trade_date=args.trade_date, progress=_p)
+        _p(json.dumps(summary, ensure_ascii=False))
+    finally:
+        conn.close()
     return 0
 
 
@@ -111,6 +126,17 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("尚未打分，请运行：python -m quantlab score")
+        concept_raw = store.get_meta(conn, "concept_summary")
+        if concept_raw:
+            cs = json.loads(concept_raw)
+            _p(
+                f"概念板块: 交易日 {cs.get('trade_date')}，{cs.get('board_count')} 个"
+                f"（主题 {cs.get('theme_count')} / 风格情绪 {cs.get('special_count')}），"
+                f"来源={cs.get('source')}，20日={'可用' if cs.get('ret20_available') else '10日代理'}，"
+                f"更新 {cs.get('updated_at')}"
+            )
+        else:
+            _p("概念板块: 尚未抓取，请运行：python -m quantlab concepts 或 refresh")
     finally:
         conn.close()
     weights = load_weights()
@@ -152,6 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--limit-etfs", type=int, default=0, help="仅拉取前 N 只 ETF（0=全部）")
         p.add_argument("--workers", type=int, default=6, help="并发线程数（默认 6，礼貌请求）")
         p.add_argument("--no-etf", action="store_true", help="跳过 ETF 列表与行情")
+        p.add_argument("--no-concepts", action="store_true", help="跳过概念板块抓取")
+        p.add_argument("--force-concepts", action="store_true", help="同一交易日已抓过概念板块时仍强制重拉")
         if allow_skip:
             p.add_argument("--skip-fetch", action="store_true", help="跳过行情拉取，直接用本地库打分/生成页面")
             p.add_argument("--skip-score", action="store_true", help="跳过打分")
@@ -163,6 +191,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("score", help="仅运行多因子打分")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("concepts", help="仅更新概念板块（资金流/涨跌幅排名/轮动强度）")
+    p.add_argument("--trade-date", default=None, help="指定交易日（默认取本地最新交易日）")
+    p.set_defaults(func=cmd_concepts)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)

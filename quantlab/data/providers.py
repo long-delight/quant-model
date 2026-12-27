@@ -194,6 +194,94 @@ def fetch_etf_spot_sina() -> pd.DataFrame:
     return _retry(_call, tries=3, base_delay=1.5)
 
 
+# ---------------------------------------------------------------- 概念板块（同花顺 / 东财降级）
+def fetch_concept_flow_ths(symbol: str = "即时") -> pd.DataFrame:
+    """同花顺概念板块资金流排行（symbol ∈ 即时/3日排行/5日排行/10日排行/20日排行）。
+
+    同花顺有匿名访问频率限制；调用方需间隔请求并做失败降级。
+    """
+    import akshare as ak
+
+    def _call():
+        with _quiet_akshare():
+            df = ak.stock_fund_flow_concept_ths(symbol=symbol)
+        if df is None or df.empty or "行业" not in df.columns:
+            raise ProviderError(f"同花顺概念板块 {symbol} 返回为空")
+        return df.reset_index(drop=True)
+
+    return _retry(_call, tries=2, base_delay=2.5)
+
+
+EM_CONCEPT_FIELDS = (
+    "f2,f3,f8,f12,f14,f20,f24,f25,f62,f104,f105,f109,f110,f128,f136,f140,"
+    "f160,f164,f174,f184,f66,f69,f72,f75,f78,f81,f84,f87"
+)
+
+
+def fetch_concept_boards_em() -> pd.DataFrame:
+    """东方财富概念板块列表（降级源）。
+
+    字段口径（AKShare 源码与东财接口实测）：
+      f3 今日涨跌幅 / f109 5日涨跌幅 / f160 10日涨跌幅 / f24 60日涨跌幅 / f25 年初至今
+      f62 今日主力净额(元) / f164 5日主力净额 / f174 10日主力净额 / f184 今日主力净占比
+      f128 领涨股 / f136 领涨股涨跌幅 / f104 上涨家数 / f105 下跌家数
+    注意：此源无 20 日涨跌幅与 20 日资金流；轮动强度由 concepts.py 用 10 日代理并标注。
+    """
+    session = _session()
+    rows: list[dict] = []
+    total = None
+    page = 1
+    last_error: Exception | None = None
+    while page <= 20:
+        params = {
+            "pn": page,
+            "pz": 100,
+            "po": 1,
+            "np": 1,
+            "ut": "b2884a393a59ad64002292a3e90d46a5",
+            "fltt": 2,
+            "invt": 2,
+            "fid0": "f62",
+            "fs": "m:90 t:3",
+            "stat": "1",
+            "fields": EM_CONCEPT_FIELDS,
+            "rt": "52975239",
+        }
+
+        def _call(p=params):
+            resp = session.get(
+                "https://push2.eastmoney.com/api/qt/clist/get",
+                params=p,
+                headers={"Referer": "https://quote.eastmoney.com/"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            data = payload.get("data") or {}
+            diff = data.get("diff") or []
+            if not diff:
+                raise ProviderError("东财概念板块列表为空或被限流")
+            return int(data.get("total") or 0), diff
+
+        try:
+            total_i, diff = _retry(_call, tries=3, base_delay=2.0)
+        except ProviderError as exc:
+            last_error = exc
+            break
+        if not isinstance(diff, list) or len(diff) == 0:
+            break
+        total = total_i if total is None else total
+        rows.extend(diff)
+        if total and len(rows) >= total:
+            break
+        page += 1
+        time.sleep(0.45)
+    df = pd.DataFrame(rows).drop_duplicates(subset=["f12"])
+    if len(df) < 50:
+        raise ProviderError(f"东财概念板块降级失败: {last_error or '数据不足'}")
+    return df
+
+
 # ---------------------------------------------------------------- 日线（腾讯）
 def _parse_date(value: str | date | datetime) -> date:
     if isinstance(value, datetime):

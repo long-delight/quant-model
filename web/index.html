@@ -122,7 +122,56 @@
           <div id="sentiment-read"></div>
         </div>
       </div>
-      <div class="card placeholder-card" id="sector-placeholder"></div>
+      <div class="card" id="sector-card">
+        <div class="section-head compact">
+          <div>
+            <h3>概念板块热度：资金流 · 涨跌幅排名 · 轮动强度</h3>
+            <p class="muted small" id="sector-subtitle">—</p>
+          </div>
+          <div class="head-chips" id="sector-chips"></div>
+        </div>
+        <div id="sector-unavailable" class="placeholder-inline hidden"></div>
+        <div id="sector-body" class="hidden">
+          <div class="sector-leaders" id="sector-leaders"></div>
+          <div class="toolbar sector-toolbar">
+            <select id="sector-sort" aria-label="板块排序">
+              <option value="rotation">按轮动强度</option>
+              <option value="gainers">按今日涨幅</option>
+              <option value="fund1">按今日主力净流入</option>
+              <option value="fund5">按5日主力净流入</option>
+              <option value="ret5">按5日涨幅</option>
+              <option value="delta">按5→20日名次改善</option>
+            </select>
+            <label class="check"><input type="checkbox" id="sector-include-special" /> 含风格/情绪类板块</label>
+            <div class="search-wrap"><input id="sector-search" type="search" placeholder="搜索概念板块 / 领涨股" autocomplete="off" /></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table sector-table">
+              <thead>
+                <tr>
+                  <th>轮动<br />排名</th>
+                  <th>概念板块</th>
+                  <th class="num">今日</th>
+                  <th class="num">5日</th>
+                  <th class="num hide-md">10日</th>
+                  <th class="num hide-md">20日</th>
+                  <th class="num">今日净额</th>
+                  <th class="num hide-md">5日净额</th>
+                  <th class="sector-score-col">轮动强度</th>
+                  <th class="num hide-sm">名次变化<br />5→20日</th>
+                  <th class="hide-md">领涨股</th>
+                </tr>
+              </thead>
+              <tbody id="sector-tbody"></tbody>
+            </table>
+          </div>
+          <div class="load-more-row">
+            <span class="muted" id="sector-count"></span>
+            <button class="btn ghost hidden" id="sector-load-more" type="button">加载更多</button>
+          </div>
+          <div class="notes" id="sector-notes"></div>
+        </div>
+      </div>
       <div class="notes" id="market-notes"></div>
     </section>
 
@@ -227,8 +276,8 @@
         </details>
       </div>
       <div class="card">
-        <h3>板块梯队与老龙追踪（概念板块）</h3>
-        <div class="placeholder-inline" id="ladder-sector-placeholder"></div>
+        <h3>板块梯队 &amp; 当前领涨股（概念板块）</h3>
+        <div id="ladder-sector-body"></div>
       </div>
       <div class="notes" id="ladder-notes"></div>
     </section>

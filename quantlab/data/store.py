@@ -77,6 +77,46 @@ CREATE TABLE IF NOT EXISTS factor_values (
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_factor_values_code ON factor_values (trade_date, code);
+
+-- 概念板块每日快照（来源：同花顺概念资金流排行，降级：东方财富概念板块列表）
+CREATE TABLE IF NOT EXISTS concept_daily (
+    trade_date TEXT NOT NULL,
+    name TEXT NOT NULL,
+    board_code TEXT,
+    pct_1d REAL,
+    ret_5d REAL,
+    ret_10d REAL,
+    ret_20d REAL,
+    ret_60d REAL,
+    rank_1d INTEGER,
+    rank_5d INTEGER,
+    rank_10d INTEGER,
+    rank_20d INTEGER,
+    net_flow_1d REAL,           -- 亿元
+    net_flow_5d REAL,
+    net_flow_10d REAL,
+    net_flow_20d REAL,
+    flow_rank_1d INTEGER,
+    flow_rank_5d INTEGER,
+    flow_rank_10d INTEGER,
+    inflow_1d REAL,
+    outflow_1d REAL,
+    index_value REAL,
+    company_count INTEGER,
+    up_count INTEGER,
+    down_count INTEGER,
+    turnover REAL,
+    leader TEXT,
+    leader_pct REAL,
+    rotation_score REAL,
+    rotation_rank INTEGER,
+    rotation_delta INTEGER,     -- 5日排名 - 20日排名的改善值（正=短周期排名提升）；降级时用 10日
+    special INTEGER NOT NULL DEFAULT 0,  -- 风格/情绪/事件类板块（默认过滤）
+    updated_at TEXT,
+    PRIMARY KEY (trade_date, name)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_concept_rotation ON concept_daily (trade_date, rotation_rank);
 """
 
 SECURITY_COLUMNS = (

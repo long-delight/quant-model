@@ -137,11 +137,17 @@ def build_market_review(conn: sqlite3.Connection, trade_date: str | None = None)
     # 涨停斜率/情绪简单读数
     max_streak = max([x["streak"] for x in ladder], default=0)
 
-    sectors = {
-        "available": False,
-        "reason": "概念板块（资金流、涨跌幅排名、轮动强度）计划于下阶段接入；首版优先完成行情、选股打分与涨停复盘。",
-        "planned": ["概念板块资金流", "板块涨跌幅排名", "轮动强度（5/10/20日排名变化）"],
-    }
+    # 概念板块：资金流 / 涨跌幅排名 / 轮动强度（同花顺主源，东财降级）
+    try:
+        from . import concepts
+
+        sectors = concepts.build_sector_review(conn, trade_date)
+    except Exception as exc:  # noqa: BLE001
+        sectors = {
+            "available": False,
+            "date": trade_date,
+            "reason": f"概念板块复盘生成失败：{type(exc).__name__}: {exc}",
+        }
 
     return {
         "date": trade_date,
@@ -159,6 +165,6 @@ def build_market_review(conn: sqlite3.Connection, trade_date: str | None = None)
         "method_notes": [
             "市场广度口径：主板 + 创业板、剔除 ST/退市整理、剔除科创/北交所，按当日涨跌幅统计。",
             "涨停/跌停与连板为按板块/ST 涨跌幅阈值估算，非交易所官方数据；新股/次新已剔除。",
-            "概念板块资金流/轮动强度尚未接入，页面中已标注占位。",
+            "概念板块：资金流、5/10/20日涨跌幅排名与轮动强度来自同花顺概念资金流排行（不可用时降级东财）；风格/情绪类板块默认从榜单剔除；详见板块分区口径。",
         ],
     }

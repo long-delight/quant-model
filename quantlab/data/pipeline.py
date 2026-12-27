@@ -44,6 +44,8 @@ def update_market_data(
     limit_etfs: int = 0,
     workers: int = 6,
     with_etf: bool = True,
+    with_concepts: bool = True,
+    force_concepts: bool = False,
     progress: Progress = _noop,
 ) -> dict:
     """更新 A 股 + ETF 池的日线数据。
@@ -160,6 +162,40 @@ def update_market_data(
     progress("[3/5] 刷新证券统计字段 ...")
     store.refresh_security_stats(conn)
 
+    concept_report: dict = {"skipped": True}
+    if with_concepts:
+        prev = None
+        prev_raw = store.get_meta(conn, "concept_summary")
+        if prev_raw:
+            try:
+                prev = json.loads(prev_raw)
+            except Exception:  # noqa: BLE001
+                prev = None
+        if (
+            not force_concepts
+            and prev
+            and prev.get("trade_date") == trade_date
+            and not prev.get("error")
+            and int(prev.get("board_count") or 0) > 0
+        ):
+            concept_report = dict(prev)
+            concept_report["skipped"] = "same_trade_date"
+            progress(f"[4/5] 概念板块 {trade_date} 已更新，跳过重拉（需强制刷新用 --force-concepts）")
+        else:
+            progress("[4/5] 拉取概念板块（同花顺主源 / 东财降级）...")
+            try:
+                from .. import concepts  # 局部导入，避免 data 子包反向依赖
+
+                concept_report = concepts.refresh_concepts(conn, trade_date, progress=progress)
+            except Exception as exc:  # noqa: BLE001
+                concept_report = {
+                    "trade_date": trade_date,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                store.set_meta(conn, "concept_error", concept_report)
+                progress(f"[警告] 概念板块抓取失败：{str(exc)[:160]}（不影响行情与打分，页面将标注板块不可用）")
+
     # 覆盖报告
     counts = {
         r["sec_type"] + ":" + r["board"]: int(r["n"])
@@ -203,17 +239,20 @@ def update_market_data(
         "skipped_up_to_date": skipped,
         "failed_count": len(failures),
         "failures_sample": failures[:40],
+        "concepts": concept_report,
         "elapsed_sec": round(time.time() - started, 1),
         "sources": {
             "calendar": "Sina (AKShare calendar_trade_date_hist_sina)",
             "stock_list": "AKShare stock_info_a_code_name（备用：新浪 stock_zh_a_spot_sina）",
             "etf_list": "Sina (AKShare fund_etf_category_sina)",
             "daily_bars": "Tencent qfq kline (direct HTTP, 前复权)",
+            "concepts": "同花顺概念资金流排行（AKShare stock_fund_flow_concept_ths，主源）；东方财富概念板块列表（push2 直连，降级源）",
         },
         "notes": [
             "日线为前复权价格；涨跌幅由相邻前复权收盘价计算。",
             "停牌/无当日数据的标的不会进入当日打分，但保留在库中。",
-            "首版未接入：概念板块、龙虎榜、资金流、融资余额、财务等因子（下阶段验证后接入）。",
+            "概念板块：资金流/涨跌幅排名/轮动强度按当日快照入库；同花顺不可用时自动降级东财（无20日数据，轮动以10日代理）。",
+            "尚未接入：龙虎榜、融资余额、财务、分钟线等（相关因子列在规划中）。",
         ],
     }
     (DATA_DIR / "coverage_report.json").write_text(

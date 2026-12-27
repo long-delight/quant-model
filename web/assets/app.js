@@ -24,6 +24,17 @@
     const n = Number(v);
     return n > 0 ? "up" : n < 0 ? "down" : "flat";
   };
+  const nv = (v) => (v == null || Number.isNaN(Number(v)) ? -Infinity : Number(v));
+  const fmtFlow = (v) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    return (n > 0 ? "+" : "") + n.toFixed(2) + " 亿";
+  };
+  const fmtDelta = (v) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    return (n > 0 ? "+" : "") + n;
+  };
 
   const POOL_LABEL = { main: "主板", chinext: "创业板", etf: "ETF" };
   const FLAG_FALLBACK = {
@@ -86,8 +97,7 @@
     const srcText = Object.values(sources).join("；") || "—";
     $("footer").innerHTML =
       `<b>免责声明：</b>${esc(meta.disclaimer || "仅用于个人研究，不构成投资建议。")}<br/>` +
-      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算。` +
-      `概念板块、资金流、龙虎榜、融资、财务等因子尚未接入；回测/模拟盘/实时监控/AI 为后续阶段。<br/>` +
+      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块资金流/涨跌幅排名/轮动强度来自同花顺（东财降级）。龙虎榜、融资、财务等因子尚未接入；回测/模拟盘/实时监控/AI 为后续阶段。<br/>` +
       `<b>版本：</b>v${esc(meta.version || "0.1.0")} · 页面数据生成于 ${esc(meta.generated_at || "—")} · ` +
       `本页面仅读取本地 <code>web/data/bundle.js</code>，不上传任何数据。`;
   }
@@ -371,9 +381,13 @@
     const b = market.breadth || {};
     $("market-subtitle").textContent =
       `数据日 ${market.date || "—"} · 口径：主板+创业板、剔除 ST/退市整理与科创/北交所；涨跌停与连板为阈值估算，非交易所官方数据。`;
+    const sec = market.sectors || {};
     $("market-head-chips").innerHTML = [
       `<span class="chip accent">交易日 <b>${esc(market.date || "—")}</b></span>`,
       `<span class="chip">最高连板 <b>${esc(market.max_streak || 0)}</b> 板（估）</span>`,
+      sec.available
+        ? `<span class="chip">概念板块 <b>${esc(sec.board_count || 0)}</b> 个</span>`
+        : `<span class="chip">概念板块 <b>暂不可用</b></span>`,
     ].join("");
 
     const cards = [
@@ -410,17 +424,157 @@
     </div>
     <p class="small muted" style="margin:10px 0 0">情绪读数为机械统计口径，不含主观判断；不构成交易建议。</p>`;
 
-    const sec = market.sectors || {};
-    const planned = (sec.planned || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("");
-    $("sector-placeholder").innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <h3>概念板块热点（资金流 / 涨跌幅排名 / 轮动强度）</h3><span class="badge plan">下阶段接入</span>
-      </div>
-      <p>${esc(sec.reason || "概念板块数据源尚未接入。")}</p>
-      <div class="plan-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${planned}</div>`;
-
     const notes = market.method_notes || [];
     $("market-notes").innerHTML = notes.length ? `<p><b>口径说明</b></p>${notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}` : "";
+
+    renderSectors();
+  }
+
+  // ================= 概念板块：三榜 + 全量表 =================
+  const sectorState = { sort: "rotation", includeSpecial: false, search: "", limit: 50 };
+  const sectorSortFns = {
+    rotation: (a, b) => (a.rr == null ? 1e9 : a.rr) - (b.rr == null ? 1e9 : b.rr),
+    gainers: (a, b) => nv(b.p1) - nv(a.p1),
+    fund1: (a, b) => nv(b.nf1) - nv(a.nf1),
+    fund5: (a, b) => nv(b.nf5) - nv(a.nf5),
+    ret5: (a, b) => nv(b.r5) - nv(a.r5),
+    delta: (a, b) => nv(b.dlt) - nv(a.dlt),
+  };
+
+  function sectorFiltered() {
+    const sec = market.sectors || {};
+    let arr = Array.isArray(sec.boards) ? sec.boards.slice() : [];
+    if (!sectorState.includeSpecial) arr = arr.filter((b) => !b.sp);
+    const q = sectorState.search.trim().toLowerCase();
+    if (q) {
+      arr = arr.filter((b) =>
+        String(b.n || "").toLowerCase().includes(q) ||
+        String(b.ld || "").toLowerCase().includes(q) ||
+        String(b.c || "").toLowerCase().includes(q));
+    }
+    const cmp = sectorSortFns[sectorState.sort] || sectorSortFns.rotation;
+    return arr.sort(cmp);
+  }
+
+  function renderSectorLeaders(sec) {
+    const fmtRows = (rows, valFn, valClassFn, subFn) => (rows || []).slice(0, 5).map((r, i) => `
+      <div class="sl-row">
+        <span class="sl-rank ${i < 3 ? "top3" : ""}">${i + 1}</span>
+        <span class="sl-name" title="${esc(r.n)}">${esc(r.n)}</span>
+        <span class="sl-val ${valClassFn ? valClassFn(r) : ""}">${esc(valFn(r))}</span>
+      </div>
+      <div class="sl-sub">${esc(subFn(r))}</div>`).join("");
+
+    const cards = [
+      {
+        title: "今日涨幅榜", hint: "按今日涨跌幅 · 剔除风格/情绪类",
+        html: fmtRows(
+          sec.top_gainers,
+          (r) => fmtSignedPct(r.p1),
+          (r) => pctClass(r.p1),
+          (r) => `今日净额 ${fmtFlow(r.nf1)} · 5日 ${fmtSignedPct(r.r5)}`
+        ),
+      },
+      {
+        title: "今日资金净流入榜", hint: "净额单位：亿元",
+        html: fmtRows(
+          sec.top_fund_flow,
+          (r) => fmtFlow(r.nf1),
+          (r) => pctClass(r.nf1),
+          (r) => `今日 ${fmtSignedPct(r.p1)} · 5日 ${fmtSignedPct(r.r5)} · ${r.ld || "—"}`
+        ),
+      },
+      {
+        title: "轮动强度榜", hint: "0~100 · 综合5/10/20日与加速度",
+        html: fmtRows(
+          sec.top_rotation,
+          (r) => `#${r.rr == null ? "—" : r.rr} · ${fmt(r.rot, 1)}`,
+          () => "accent",
+          (r) => `5日 ${fmtSignedPct(r.r5)} · 5→20日名次 ${fmtDelta(r.dlt)} · 领涨 ${r.ld || "—"}`
+        ),
+      },
+    ];
+    const html = cards.map((c) => `
+      <div class="sector-list-card">
+        <div class="sector-list-title">${esc(c.title)}<span>${esc(c.hint)}</span></div>
+        ${c.html || '<p class="muted small" style="margin:4px 0">暂无</p>'}
+      </div>`).join("");
+    $("sector-leaders").innerHTML = html;
+  }
+
+  function renderSectorTable() {
+    const sec = market.sectors || {};
+    const arr = sectorFiltered();
+    const shown = arr.slice(0, sectorState.limit);
+    if (!shown.length) {
+      $("sector-tbody").innerHTML = `<tr><td colspan="11"><div class="notice" style="margin:0">当前筛选下没有概念板块。可勾选“含风格/情绪类板块”或清空搜索。</div></td></tr>`;
+    } else {
+      $("sector-tbody").innerHTML = shown.map((b) => {
+        const rankCls = b.rr != null && b.rr <= 10 ? "rank-cell top" : "rank-cell";
+        const dltCls = b.dlt == null ? "flat" : b.dlt > 0 ? "up" : b.dlt < 0 ? "down" : "flat";
+        return `<tr>
+          <td class="${rankCls}">${b.rr == null ? "—" : esc(b.rr)}</td>
+          <td class="sector-name">${esc(b.n)}${b.c ? `<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:4px">${esc(b.c)}</span>` : ""}${b.sp ? '<span class="sp-tag">风格/情绪</span>' : ""}</td>
+          <td class="num ${pctClass(b.p1)}">${fmtSignedPct(b.p1)}</td>
+          <td class="num ${pctClass(b.r5)}">${fmtSignedPct(b.r5)}</td>
+          <td class="num hide-md ${pctClass(b.r10)}">${fmtSignedPct(b.r10)}</td>
+          <td class="num hide-md ${pctClass(b.r20)}">${fmtSignedPct(b.r20)}</td>
+          <td class="num ${pctClass(b.nf1)}">${fmtFlow(b.nf1)}</td>
+          <td class="num hide-md ${pctClass(b.nf5)}">${fmtFlow(b.nf5)}</td>
+          <td>
+            <div class="score-cell-wrap">
+              <div class="score-bar"><span style="width:${Math.max(0, Math.min(100, Number(b.rot) || 0))}%"></span></div>
+              <span class="score-num">${fmt(b.rot, 1)}</span>
+            </div>
+          </td>
+          <td class="num hide-sm ${dltCls}">${fmtDelta(b.dlt)}</td>
+          <td class="hide-md leader-cell">${b.ld ? esc(b.ld) : "—"}${b.lp == null ? "" : `<span class="lp ${pctClass(b.lp)}">${fmtSignedPct(b.lp)}</span>`}</td>
+        </tr>`;
+      }).join("");
+    }
+    const total = (sec.boards || []).length;
+    const themeN = (sec.boards || []).filter((b) => !b.sp).length;
+    $("sector-count").textContent =
+      `当前显示 ${shown.length} / 符合筛选 ${arr.length} 个（主题 ${themeN} · 全部 ${total}）`;
+    const btn = $("sector-load-more");
+    if (arr.length > shown.length) {
+      btn.classList.remove("hidden");
+      btn.textContent = `加载更多（剩余 ${arr.length - shown.length} 个）`;
+    } else {
+      btn.classList.add("hidden");
+    }
+  }
+
+  function renderSectors() {
+    const sec = market.sectors || {};
+    const sub = $("sector-subtitle");
+    const unavail = $("sector-unavailable");
+    const body = $("sector-body");
+    const chips = $("sector-chips");
+    if (!sec.available) {
+      body.classList.add("hidden");
+      unavail.classList.remove("hidden");
+      chips.innerHTML = "";
+      sub.textContent = "概念板块数据暂不可用（不影响选股打分与行情复盘）";
+      unavail.innerHTML = `<span class="badge plan">暂无数据</span>
+        <span style="margin-left:6px">${esc(sec.reason || "概念板块数据尚未生成，下个刷新周期将自动重试。")}</span>`;
+      return;
+    }
+    unavail.classList.add("hidden");
+    body.classList.remove("hidden");
+    sub.textContent =
+      `数据日 ${sec.date || "—"} · ${sec.source_label || "概念板块"} · 主题 ${sec.theme_count || 0} 个 / 全部 ${sec.board_count || 0} 个；轮动强度 0~100（截面分位合成）。`;
+    chips.innerHTML = [
+      `<span class="chip accent">轮动强度 0~100</span>`,
+      `<span class="chip">净额 亿元</span>`,
+      sec.ret20_available ? `<span class="chip">5 / 10 / 20日</span>` : `<span class="chip">20日缺失 · 10日代理</span>`,
+    ].join("");
+    renderSectorLeaders(sec);
+    renderSectorTable();
+    const notes = sec.notes || [];
+    $("sector-notes").innerHTML = notes.length
+      ? `<p><b>口径与来源</b></p>${notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}`
+      : "";
   }
 
   // ================= Tab 07 涨停梯队 =================
@@ -466,14 +620,55 @@
           <span class="pc">${fmtSignedPct(x.pct_chg)}</span></span>`).join("")}</div>`
       : `<p class="muted small" style="margin:8px 0 0">无</p>`;
 
-    const sec = market.sectors || {};
-    $("ladder-sector-placeholder").innerHTML =
-      `<span class="badge plan">下阶段接入</span> <span style="margin-left:6px">${esc(sec.reason || "概念板块梯队与老龙追踪将在板块分析阶段实现。")}</span>
-       <div class="plan-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${(sec.planned || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
+    renderLadderSector();
 
     const notes = market.method_notes || [];
     $("ladder-notes").innerHTML = notes.length ? `<p><b>口径说明</b></p>${notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}` : "";
   }
+
+  function renderLadderSector() {
+    const box = $("ladder-sector-body");
+    const sec = market.sectors || {};
+    if (!sec.available) {
+      box.innerHTML = `<div class="placeholder-inline"><span class="badge plan">暂无数据</span>
+        <span style="margin-left:6px">${esc(sec.reason || "概念板块数据尚未生成，下个刷新周期会自动重试。")}</span></div>`;
+      return;
+    }
+    const top = (sec.top_rotation || []).slice(0, 8);
+    if (!top.length) {
+      box.innerHTML = '<p class="muted small" style="margin:0">暂无概念板块轮动数据。</p>';
+      return;
+    }
+    box.innerHTML = `<p class="muted small" style="margin:0 0 8px">按轮动强度取前 ${top.length} 个主题概念板块；展示板块当前领涨股（数据字段，不是历史“老龙”追踪，也不构成推荐）；完整榜单见「02 大盘广度 &amp; 板块」。</p>
+      <div class="ladder-chips">${top.map((r) => `
+        <span class="ladder-chip" title="${esc(r.n)} · 5日 ${fmtSignedPct(r.r5)} · 20日 ${fmtSignedPct(r.r20)} · 领涨 ${esc(r.ld || "—")}">
+          <span>${esc(r.n)}</span>
+          <span class="code">轮动 ${fmt(r.rot, 1)}</span>
+          <span class="pc ${pctClass(r.p1)}">${fmtSignedPct(r.p1)}</span>
+          ${r.ld ? `<span class="amt">领涨 ${esc(r.ld)}${r.lp == null ? "" : " " + fmtSignedPct(r.lp)}</span>` : ""}
+        </span>`).join("")}</div>`;
+  }
+
+  // ================= 概念板块筛选交互 =================
+  $("sector-sort").addEventListener("change", (e) => {
+    sectorState.sort = e.target.value;
+    sectorState.limit = 50;
+    renderSectorTable();
+  });
+  $("sector-include-special").addEventListener("change", (e) => {
+    sectorState.includeSpecial = e.target.checked;
+    sectorState.limit = 50;
+    renderSectorTable();
+  });
+  $("sector-search").addEventListener("input", (e) => {
+    sectorState.search = e.target.value;
+    sectorState.limit = 50;
+    renderSectorTable();
+  });
+  $("sector-load-more").addEventListener("click", () => {
+    sectorState.limit += 50;
+    renderSectorTable();
+  });
 
   // ================= 初始化 =================
   renderTop();
