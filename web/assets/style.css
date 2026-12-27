@@ -847,3 +847,27 @@ rect.sig-candle-down { fill: var(--down); stroke: none; opacity: 0.88; }
   #paper-orders-table, #paper-trades-table { min-width: 820px; }
   #paper-curve-svg { min-height: 170px; }
 }
+
+/* ============ v0.8 概念深度：梯队 / 老龙 / 轮动序列 / 归属 ============ */
+.cd-block { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.cd-block h3 { font-size: 13.5px; margin: 0 0 8px; }
+.cd-tier { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.cd-tier.t-lead { color: var(--up); border-color: rgba(255, 101, 115, 0.36); background: rgba(255, 101, 115, 0.09); }
+.cd-tier.t-strong { color: var(--warn); border-color: rgba(255, 180, 84, 0.32); background: rgba(255, 180, 84, 0.08); }
+.cd-tier.t-follow { color: var(--muted); }
+.cd-old-tag { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; color: var(--accent); border: 1px solid rgba(69, 224, 196, 0.34); background: var(--accent-soft); white-space: nowrap; }
+.cd-lu-tag { color: var(--up); font-size: 11px; white-space: nowrap; }
+.cd-history-table { min-width: 780px; }
+.cd-spark { display: block; width: 118px; height: 30px; }
+.cd-hit-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; margin: 0 6px 6px 0; border: 1px solid var(--line); border-radius: 9px; background: rgba(126, 160, 203, 0.06); font-size: 12.5px; }
+.cd-hit-chip .cd { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.cd-old-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; }
+.cd-old-card { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 9px 11px; background: rgba(126, 160, 203, 0.045); }
+.cd-old-card .nm { font-weight: 600; }
+.cd-old-card .cd { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-left: 5px; }
+.cd-old-card .kv { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; font-size: 11.5px; color: var(--faint); }
+.cd-old-card .kv b { color: var(--text-2); font-weight: 500; font-family: var(--mono); }
+@media (max-width: 700px) {
+  .cd-history-table { min-width: 660px; }
+  .cd-spark { width: 92px; }
+}

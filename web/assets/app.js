@@ -667,6 +667,173 @@
         </span>`).join("")}</div>`;
   }
 
+  // ================= v0.8 概念深度：轮动序列 / 归属 / 成分梯队 / 老龙 =================
+  const cdState = { board: null };
+
+  function cdSpark(points) {
+    const vals = (points || []).map((p) => p.rr).filter((v) => v != null && !Number.isNaN(Number(v)));
+    if (!vals.length) return '<span class="muted small">—</span>';
+    const w = 118, h = 30, pad = 3;
+    const mx = Math.max.apply(null, vals.concat([10]));
+    const mn = Math.min.apply(null, vals.concat([1]));
+    const span = Math.max(1, mx - mn);
+    const xs = (i) => (vals.length > 1 ? pad + (i * (w - 2 * pad)) / (vals.length - 1) : w / 2);
+    const ys = (v) => pad + ((v - mn) / span) * (h - 2 * pad);
+    const pts = vals.map((v, i) => `${xs(i).toFixed(1)},${ys(v).toFixed(1)}`).join(" ");
+    const last = vals[vals.length - 1];
+    return `<svg class="cd-spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="轮动排名轨迹">
+      <line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}" stroke="rgba(126,160,203,0.18)" stroke-width="1"/>
+      <polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
+      <circle cx="${xs(vals.length - 1).toFixed(1)}" cy="${ys(last).toFixed(1)}" r="2.4" fill="var(--accent)"/>
+    </svg>`;
+  }
+
+  function cdTierTag(t) {
+    const cls = t === "涨停/领涨" ? "t-lead" : t === "强势接力" ? "t-strong" : "t-follow";
+    return `<span class="cd-tier ${cls}">${esc(t || "—")}</span>`;
+  }
+
+  function renderCdBoard() {
+    const cd = market.concept_deep || {};
+    const lad = cd.ladders || {};
+    const boards = lad.boards || [];
+    const b = boards.find((x) => x.b === cdState.board) || boards[0];
+    if (!b) return;
+    cdState.board = b.b;
+    $("cd-board-info").textContent =
+      `成分 ${b.n} 只 · 当日涨停(估) ${b.lu} 只 · 老龙候选 ${b.od} 只 · 平均涨幅 ${fmtSignedPct(b.avg)}`;
+    $("cd-ladder-tbody").innerHTML = (b.ladder || []).map((x) => `
+      <tr>
+        <td>${cdTierTag(x.tier)}</td>
+        <td class="sector-name">${esc(x.n)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(x.c)}</span></td>
+        <td class="num ${pctClass(x.p1)}">${fmtSignedPct(x.p1)}</td>
+        <td class="num ${pctClass(x.r5)}">${fmtSignedPct(x.r5)}</td>
+        <td class="num hide-md ${pctClass(x.r20)}">${fmtSignedPct(x.r20)}</td>
+        <td class="num">${x.ld == null ? "—" : esc(x.ld)}</td>
+        <td class="num hide-sm">${x.st == null ? "—" : esc(x.st)}</td>
+        <td class="hide-md">${esc(x.ll || "—")}</td>
+        <td>${x.old ? '<span class="cd-old-tag">老龙回踩</span>' : (x.lu ? '<span class="cd-lu-tag">涨停(估)</span>' : '<span class="muted small">—</span>')}</td>
+      </tr>`).join("");
+    const olds = b.old_dragons || [];
+    $("cd-old-dragons").innerHTML = olds.length
+      ? `<div class="cd-old-grid">${olds.map((x) => `
+          <div class="cd-old-card">
+            <div><span class="nm">${esc(x.n)}</span><span class="cd">${esc(x.c)}</span> <span class="cd-old-tag">老龙回踩</span></div>
+            <div class="kv">
+              <span>20日涨幅 <b>${fmtSignedPct(x.r20)}</b></span>
+              <span>近3日 <b>${fmtSignedPct(x.r3)}</b></span>
+              <span>涨停(估) <b>${esc(x.ld)}</b> 天</span>
+              <span>最大连板 <b>${esc(x.st)}</b></span>
+              <span>最近涨停 <b>${esc(x.ll || "—")}</b></span>
+            </div>
+          </div>`).join("")}</div>`
+      : `<p class="muted small" style="margin:0">该板块当前没有符合规则的「老龙回踩」候选。</p>`;
+  }
+
+  function cdMembershipLookup() {
+    const cd = market.concept_deep || {};
+    const mem = cd.membership || { index: {}, names: {}, count: 0 };
+    const box = $("cd-membership-result");
+    const q = ($("cd-membership-input").value || "").trim().toLowerCase();
+    if (!q) {
+      box.innerHTML = `<div class="notice" style="margin:0">输入 6 位代码或股票名称后点「查询」。</div>`;
+      return;
+    }
+    let codes = [];
+    if (/^\d{6}$/.test(q)) codes = [q];
+    else codes = Object.keys(mem.names || {}).filter((c) => String(mem.names[c] || "").toLowerCase().indexOf(q) >= 0);
+    codes = codes.filter((c) => (mem.index || {})[c]);
+    if (!codes.length) {
+      box.innerHTML = `<div class="notice" style="margin:0">未命中：当前快照仅覆盖 ${mem.count || 0} 只重点概念成分股（前 2 页/板块），未命中不代表该股不属于任何概念。</div>`;
+      return;
+    }
+    box.innerHTML = codes.slice(0, 8).map((c) => `
+      <div style="margin-bottom:6px"><b>${esc(mem.names[c] || c)}</b>
+        <span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:11px;margin-left:5px">${esc(c)}</span>
+        <span class="muted small">（命中 ${mem.index[c].length} 个重点概念）</span></div>
+      <div>${mem.index[c].map((h) => `
+        <span class="cd-hit-chip" title="榜单名次 ${esc(h.rk == null ? "—" : h.rk)}">${esc(h.b)}
+          <span class="cd">#${esc(h.rk == null ? "—" : h.rk)}</span>
+          <span class="${pctClass(h.p1)}">${fmtSignedPct(h.p1)}</span></span>`).join("")}</div>`).join('<div style="height:8px"></div>');
+  }
+
+  function renderConceptDeep() {
+    const cd = market.concept_deep || {};
+    const hist = cd.rotation_history || {};
+    const lad = cd.ladders || {};
+    const cov = cd.coverage || {};
+    const boards = lad.boards || [];
+
+    // Tab7：板块成分梯队 + 老龙
+    $("cd-deep-sub").textContent =
+      `数据日 ${cd.date || "—"} · 重点概念 ${cov.grabbed_boards || 0}/${cov.focus_boards || 0} 个，成分 ${cov.member_rows || 0} 行 / ${cov.unique_codes || 0} 只，来源 ${cd.source_label || "—"}`;
+    $("cd-deep-chips").innerHTML = [
+      `<span class="chip accent">梯队板块 <b>${boards.length}</b></span>`,
+      `<span class="chip">抓取失败 <b>${cov.failed_pages || 0}</b> 页</span>`,
+      `<span class="chip">更新 <b>${esc((cov.updated_at || "—").slice(5, 16))}</b></span>`,
+    ].join("");
+    if (!cd.available || !lad.available || !boards.length) {
+      $("cd-deep-unavailable").classList.remove("hidden");
+      $("cd-deep-unavailable").innerHTML =
+        `<span class="badge plan">暂无数据</span> <span style="margin-left:6px">${esc(cd.reason || "重点概念成分尚未抓取，运行 python -m quantlab concept-deep 后刷新页面。")}</span>`;
+      $("cd-deep-body").classList.add("hidden");
+    } else {
+      $("cd-deep-unavailable").classList.add("hidden");
+      $("cd-deep-body").classList.remove("hidden");
+      $("cd-board-select").innerHTML = boards.map((b) =>
+        `<option value="${esc(b.b)}">${esc(b.b)}（涨停估 ${b.lu} / 老龙 ${b.od}）</option>`).join("");
+      cdState.board = boards[0].b;
+      $("cd-board-select").value = cdState.board;
+      renderCdBoard();
+      const notes = (lad.notes || []).concat(cd.notes || []);
+      $("cd-deep-notes").innerHTML = notes.length ? `<p><b>口径说明</b></p>${notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}` : "";
+    }
+
+    // Tab2：概念历史轮动序列
+    const hdates = hist.dates || [];
+    $("cd-history-sub").textContent =
+      `库内快照 ${hist.n_dates || 0} 个交易日${hdates.length ? `（${esc(hdates[0])} ~ ${esc(hdates[hdates.length - 1])}）` : ""}；按当日轮动强度前 ${(hist.series || []).length} 个概念展示。`;
+    $("cd-history-chips").innerHTML = [
+      `<span class="chip ${hist.available ? "accent" : ""}">快照 <b>${hist.n_dates || 0}</b> 日</span>`,
+      `<span class="chip">展示 <b>${(hist.series || []).length}</b> 个概念</span>`,
+    ].join("");
+    const series = hist.series || [];
+    $("cd-history-body").innerHTML = series.length
+      ? `<div class="table-wrap"><table class="data-table sector-table cd-history-table">
+          <thead><tr><th>概念板块</th><th class="num">最新轮动排名</th><th class="num">轮动强度</th>
+          <th class="num">连续前10(次)</th><th class="num">名次变化</th><th class="num">区间净额</th><th>轮动排名轨迹</th></tr></thead>
+          <tbody>${series.map((s) => `
+            <tr><td class="sector-name">${esc(s.n)}</td>
+            <td class="num">${s.rr == null ? "—" : esc(s.rr)}</td>
+            <td class="num">${fmt(s.rot, 1)}</td>
+            <td class="num">${esc(s.streak_top10)}</td>
+            <td class="num ${s.rank_delta > 0 ? "up" : s.rank_delta < 0 ? "down" : ""}">${fmtDelta(s.rank_delta)}</td>
+            <td class="num">${fmtFlow(s.flow_sum)}</td>
+            <td>${cdSpark(s.points)}<span class="muted small" style="font-size:10px">${s.n_points} 个快照点</span></td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="notice" style="margin:0">暂无概念快照序列。</div>`;
+    $("cd-history-notes").innerHTML = (hist.notes || []).length
+      ? `<p><b>口径说明</b></p>${hist.notes.map((n) => `<p>· ${esc(n)}</p>`).join("")}` : "";
+
+    // Tab2：个股 → 概念归属
+    const mem = cd.membership || { index: {}, names: {}, count: 0 };
+    $("cd-membership-sub").textContent =
+      `覆盖 ${mem.count || 0} 只个股 / ${boards.length} 个重点概念；仅含概念详情页成分股涨跌排行榜前 ${cov.pages_per_board || 2} 页，不是完整成分清单。`;
+    $("cd-membership-notes").innerHTML = `<p><b>口径说明</b></p>
+      <p>· 归属仅来自已抓取的重点概念成分快照，未命中不代表该股不属于任何概念。</p>
+      <p>· 榜内名次为同花顺概念详情页「成分股涨跌排行榜」名次（按当日涨跌幅降序）。</p>
+      <p>· 概念板块口径与个股归属仅作研究参考，不构成推荐或买卖建议。</p>`;
+    cdMembershipLookup();
+  }
+
+  $("cd-board-select").addEventListener("change", (e) => {
+    cdState.board = e.target.value;
+    renderCdBoard();
+  });
+  $("cd-membership-btn").addEventListener("click", cdMembershipLookup);
+  $("cd-membership-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") cdMembershipLookup();
+  });
+
   // ================= 概念板块筛选交互 =================
   $("sector-sort").addEventListener("change", (e) => {
     sectorState.sort = e.target.value;
@@ -2198,6 +2365,7 @@
   renderFactorList();
   renderMarket();
   renderLadder();
+  renderConceptDeep();
   renderBacktest();
   renderSignals();
   renderPaper();

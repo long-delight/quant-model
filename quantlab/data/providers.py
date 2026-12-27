@@ -212,6 +212,86 @@ def fetch_concept_flow_ths(symbol: str = "即时") -> pd.DataFrame:
     return _retry(_call, tries=2, base_delay=2.5)
 
 
+def fetch_concept_index_ths() -> pd.DataFrame:
+    """同花顺概念板块索引（名称 + 详情页 code），一次请求返回全部概念。"""
+    import akshare as ak
+
+    def _call():
+        with _quiet_akshare():
+            df = ak.stock_board_concept_name_ths()
+        if df is None or df.empty or not {"name", "code"}.issubset(df.columns):
+            raise ProviderError("同花顺概念索引返回为空")
+        out = df[["name", "code"]].copy()
+        out["name"] = out["name"].astype(str).str.strip()
+        out["code"] = out["code"].astype(str).str.strip()
+        return out[out["name"] != ""].drop_duplicates(subset=["name"]).reset_index(drop=True)
+
+    return _retry(_call, tries=2, base_delay=2.0)
+
+
+THS_CONCEPT_DETAIL_URL = "http://q.10jqka.com.cn/gn/detail/code/{code}/page/{page}/"
+
+
+def _to_float(v: str) -> float | None:
+    s = str(v or "").strip().replace("%", "").replace(",", "")
+    if s in ("", "-", "--", "None"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_concept_cons_html(text: str) -> list[dict]:
+    """解析同花顺概念详情页「成分股涨跌排行榜」HTML（每页 10 只）。
+
+    列顺序：序号/代码/名称/现价/涨跌幅/涨跌/涨速/换手/量比/振幅/成交额/流通股/流通市值/市盈率。
+    """
+    import re
+
+    body = re.search(r"<tbody[^>]*>(.*?)</tbody>", text, re.S)
+    if not body:
+        return []
+    out: list[dict] = []
+    for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", body.group(1), re.S):
+        cells = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                 for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)]
+        if len(cells) < 5 or not re.fullmatch(r"\d{6}", cells[1]):
+            continue
+        out.append(
+            {
+                "rank": int(cells[0]) if cells[0].isdigit() else None,
+                "code": cells[1],
+                "name": cells[2] or None,
+                "price": _to_float(cells[3]),
+                "pct_1d": _to_float(cells[4]),
+                "amount_label": cells[10] if len(cells) > 10 else None,
+            }
+        )
+    return out
+
+
+def fetch_concept_cons_ths(code: str, page: int = 1) -> list[dict]:
+    """同花顺概念详情页成分股涨跌排行榜（每页 10 只，按当日涨跌幅降序）。"""
+    url = THS_CONCEPT_DETAIL_URL.format(code=code, page=page)
+
+    def _call():
+        r = _session().get(
+            url,
+            timeout=20,
+            headers={"Referer": f"http://q.10jqka.com.cn/gn/detail/code/{code}/"},
+        )
+        if r.status_code != 200:
+            raise ProviderError(f"同花顺概念详情 HTTP {r.status_code}")
+        r.encoding = "gbk"
+        rows = parse_concept_cons_html(r.text)
+        if not rows:
+            raise ProviderError(f"同花顺概念详情 {code} 第{page}页未解析到成分股")
+        return rows
+
+    return _retry(_call, tries=2, base_delay=1.5)
+
+
 EM_CONCEPT_FIELDS = (
     "f2,f3,f8,f12,f14,f20,f24,f25,f62,f104,f105,f109,f110,f128,f136,f140,"
     "f160,f164,f174,f184,f66,f69,f72,f75,f78,f81,f84,f87"

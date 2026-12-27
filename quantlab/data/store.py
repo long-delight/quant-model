@@ -125,6 +125,25 @@ CREATE TABLE IF NOT EXISTS benchmark_daily (
     close REAL NOT NULL,
     PRIMARY KEY (symbol, trade_date)
 ) WITHOUT ROWID;
+
+-- 重点概念板块成分股快照（同花顺概念详情页「成分股涨跌排行榜」前 N 页，非完整成分清单）
+CREATE TABLE IF NOT EXISTS concept_members (
+    trade_date TEXT NOT NULL,
+    board_name TEXT NOT NULL,
+    board_code TEXT,
+    code TEXT NOT NULL,
+    name TEXT,
+    rank_in_board INTEGER,          -- 详情页排行榜名次（按当日涨跌幅降序）
+    pct_1d REAL,
+    price REAL,
+    amount_label TEXT,              -- 详情页成交额原样（如 16.59亿）
+    source TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (trade_date, board_name, code)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_concept_members_code ON concept_members (trade_date, code);
+CREATE INDEX IF NOT EXISTS idx_concept_members_board ON concept_members (trade_date, board_name, rank_in_board);
 """
 
 SECURITY_COLUMNS = (

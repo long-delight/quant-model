@@ -172,6 +172,31 @@
           <div class="notes" id="sector-notes"></div>
         </div>
       </div>
+      <div class="card" id="concept-history-card">
+        <div class="section-head compact">
+          <div>
+            <h3>概念历史轮动序列（按交易日快照累积）</h3>
+            <p class="muted small" id="cd-history-sub">—</p>
+          </div>
+          <div class="head-chips" id="cd-history-chips"></div>
+        </div>
+        <div id="cd-history-body"></div>
+        <div class="notes" id="cd-history-notes"></div>
+      </div>
+      <div class="card" id="membership-card">
+        <div class="section-head compact">
+          <div>
+            <h3>个股 → 概念归属（重点概念成分）</h3>
+            <p class="muted small" id="cd-membership-sub">—</p>
+          </div>
+        </div>
+        <div class="toolbar sector-toolbar">
+          <div class="search-wrap"><input id="cd-membership-input" type="search" placeholder="输入 6 位代码或股票名称" autocomplete="off" /></div>
+          <button class="btn ghost" id="cd-membership-btn" type="button">查询</button>
+        </div>
+        <div id="cd-membership-result"></div>
+        <div class="notes" id="cd-membership-notes"></div>
+      </div>
       <div class="notes" id="market-notes"></div>
     </section>
 
@@ -508,6 +533,39 @@
       <div class="card">
         <h3>板块梯队 &amp; 当前领涨股（概念板块）</h3>
         <div id="ladder-sector-body"></div>
+      </div>
+      <div class="card" id="concept-deep-card">
+        <div class="section-head compact">
+          <div>
+            <h3>板块成分梯队 &amp; 老龙追踪（v0.8）</h3>
+            <p class="muted small" id="cd-deep-sub">—</p>
+          </div>
+          <div class="head-chips" id="cd-deep-chips"></div>
+        </div>
+        <div id="cd-deep-unavailable" class="placeholder-inline hidden"></div>
+        <div id="cd-deep-body" class="hidden">
+          <div class="toolbar sector-toolbar">
+            <select id="cd-board-select" aria-label="选择重点概念板块"></select>
+            <span class="muted small" id="cd-board-info"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table sector-table">
+              <thead>
+                <tr>
+                  <th>梯队</th><th>个股</th><th class="num">今日</th><th class="num">近5日</th>
+                  <th class="num hide-md">近20日</th><th class="num">20日涨停(估)</th>
+                  <th class="num hide-sm">最大连板(估)</th><th class="hide-md">最近涨停(估)</th><th>标签</th>
+                </tr>
+              </thead>
+              <tbody id="cd-ladder-tbody"></tbody>
+            </table>
+          </div>
+          <div class="cd-block">
+            <h3>老龙候选（曾领涨后退潮，规则标签）</h3>
+            <div id="cd-old-dragons"></div>
+          </div>
+          <div class="notes" id="cd-deep-notes"></div>
+        </div>
       </div>
       <div class="notes" id="ladder-notes"></div>
     </section>

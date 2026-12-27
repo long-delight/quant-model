@@ -69,6 +69,32 @@ def cmd_concepts(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_concept_deep(args: argparse.Namespace) -> int:
+    """抓取重点概念成分并生成概念深度报告（归属/轮动序列/梯队/老龙）。"""
+    from .concept_members import build_concept_deep, refresh_concept_members
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        summary = refresh_concept_members(
+            conn,
+            trade_date=getattr(args, "trade_date", None),
+            max_boards=int(getattr(args, "max_boards", 12)),
+            pages=int(getattr(args, "pages", 2)),
+            progress=_p,
+        )
+        _p(json.dumps({k: v for k, v in summary.items() if k != "errors"}, ensure_ascii=False))
+        report = build_concept_deep(conn, trade_date=getattr(args, "trade_date", None))
+        _p(
+            f"概念深度报告：成分 {report['coverage']['member_rows']} 行 / "
+            f"{report['coverage']['unique_codes']} 只，板块梯队 {len(report['ladders'].get('boards', []))} 个，"
+            f"轮动快照 {report['rotation_history']['n_dates']} 日"
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -206,6 +232,8 @@ def cmd_build_web(args: argparse.Namespace) -> int:
 def cmd_refresh(args: argparse.Namespace) -> int:
     if not args.skip_fetch:
         cmd_update(args)
+    if not getattr(args, "skip_concept_deep", False):
+        cmd_concept_deep(args)
     if not args.skip_score:
         # 刷新后旧回测结果对应的交易日可能已变化；本次若跳过回测，仍保留旧报告供页面查看
         cmd_score(args)
@@ -255,6 +283,19 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("概念板块: 尚未抓取，请运行：python -m quantlab concepts 或 refresh")
+        deep_raw = store.get_meta(conn, "concept_deep_report")
+        if deep_raw:
+            dr = json.loads(deep_raw)
+            cv = dr.get("coverage", {})
+            _p(
+                f"概念深度: 重点概念 {cv.get('grabbed_boards', 0)}/{cv.get('focus_boards', 0)} 个，"
+                f"成分 {cv.get('member_rows', 0)} 行 / {cv.get('unique_codes', 0)} 只，"
+                f"梯队 {len(dr.get('ladders', {}).get('boards', []))} 个板块，"
+                f"轮动快照 {dr.get('rotation_history', {}).get('n_dates', 0)} 日，"
+                f"更新 {cv.get('updated_at')}"
+            )
+        else:
+            _p("概念深度: 尚未生成，请运行：python -m quantlab concept-deep")
         bt_raw = store.get_meta(conn, "backtest_summary")
         if bt_raw:
             b = json.loads(bt_raw)
@@ -345,6 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-backtest", action="store_true", help="跳过滚动回测（保留上一份回测报告）")
             p.add_argument("--skip-v2", action="store_true", help="跳过 v2 因子定义验证（保留上一份 v2 对照）")
             p.add_argument("--skip-signals", action="store_true", help="跳过个股 K 线与买卖点扫描（保留上一份结果）")
+            p.add_argument("--skip-concept-deep", action="store_true", help="跳过重点概念成分抓取与深度报告（保留上一份结果）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -374,6 +416,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("signals", help="运行个股 K 线与多指标加权买卖点扫描（含历史胜率）")
     p.set_defaults(func=cmd_signals)
+
+    p = sub.add_parser("concept-deep", help="抓取重点概念成分并生成归属/轮动序列/梯队/老龙报告")
+    p.add_argument("--trade-date", default=None, help="指定交易日（默认取本地最新交易日）")
+    p.add_argument("--max-boards", type=int, default=12, help="重点概念数量上限（默认 12）")
+    p.add_argument("--pages", type=int, default=2, help="每个概念抓取的详情页页数（默认 2 页 = 20 只）")
+    p.set_defaults(func=cmd_concept_deep)
 
     p = sub.add_parser("paper-universe", help="生成/重置离线模拟盘标的池配置（默认取信号观察池）")
     p.add_argument("--ranking", action="store_true", help="改为按最新打分前列生成（主板50/创业板15/ETF10）")
