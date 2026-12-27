@@ -338,8 +338,121 @@ def cmd_status(args: argparse.Namespace) -> int:
             _p("买卖点: 尚未运行，请运行：python -m quantlab signals")
     finally:
         conn.close()
+    try:
+        from .ai import is_available, load_config, mask_secret
+
+        acfg = load_config()
+        if is_available(acfg):
+            _p(
+                f"AI 模块: 已配置（provider={acfg.provider}，model={acfg.model}，密钥 {mask_secret(acfg.api_key)}，"
+                f"来源 {acfg.key_source}；仅本地 CLI 入口，不参与打分/页面/回测/定时任务）"
+            )
+        else:
+            _p("AI 模块: 未配置密钥（仅预留统一调用入口，不参与打分/页面/回测/定时任务；配置见 docs/AI_MODULE.md）")
+    except Exception as exc:  # noqa: BLE001
+        _p(f"AI 模块: 配置有误（{type(exc).__name__}；详见 docs/AI_MODULE.md）")
     weights = load_weights()
     _p(f"权重文件: {WEIGHTS_PATH}（{len(weights)} 个因子）")
+    return 0
+
+
+def _load_ai_payload(args: argparse.Namespace):
+    """从 --input / --input-json 读取 AI 任务输入（JSON）。"""
+    inline = getattr(args, "input_json", None)
+    if inline:
+        return json.loads(inline)
+    path = getattr(args, "input", None)
+    if path == "-":
+        return json.loads(sys.stdin.read() or "{}")
+    if path:
+        p = Path(path)
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    return {}
+
+
+def _ai_exit_code(exc) -> int:
+    return {"config_error": 2, "auth_error": 3, "rate_limit": 4, "task_error": 5}.get(getattr(exc, "code", ""), 1)
+
+
+def cmd_ai_status(args: argparse.Namespace) -> int:
+    """查看 AI 接入模块配置状态（只显示掩码；不发请求；不输出完整密钥）。"""
+    from .ai import AIConfigError, load_config, status_summary
+
+    try:
+        cfg = load_config()
+    except AIConfigError as exc:
+        _p(f"AI 配置错误：{exc}")
+        return 2
+    _p(json.dumps(status_summary(cfg), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_ai_run(args: argparse.Namespace) -> int:
+    """通过统一入口运行一个 AI 任务。--dry-run 只打印请求摘要（不发请求、不需要密钥）。"""
+    from .ai import AIError, AIClient, list_tasks, load_config, prepare_task, run_task
+
+    if getattr(args, "list_tasks", False):
+        _p(json.dumps(list_tasks(), ensure_ascii=False, indent=2))
+        return 0
+    if not getattr(args, "task", None):
+        _p("请指定 --task（或使用 --list-tasks 查看可用任务）")
+        return 2
+    try:
+        payload = _load_ai_payload(args)
+    except Exception as exc:  # noqa: BLE001
+        _p(f"输入解析失败：{type(exc).__name__}: {exc}")
+        return 2
+    try:
+        cfg = load_config()
+        task, req = prepare_task(args.task, payload, config=cfg)
+    except AIError as exc:
+        _p(f"[AI 错误 {exc.code}] {exc}")
+        return _ai_exit_code(exc)
+    except Exception as exc:  # noqa: BLE001
+        _p(f"任务准备失败：{type(exc).__name__}: {exc}")
+        return 2
+    if getattr(args, "dry_run", False):
+        sys_msg = req.messages[0].content if req.messages else ""
+        user_msg = req.messages[-1].content if req.messages else ""
+        _p(
+            json.dumps(
+                {
+                    "dry_run": True,
+                    "task": task.name,
+                    "task_version": task.version,
+                    "provider": cfg.provider,
+                    "model": req.model or cfg.model,
+                    "json_mode": req.json_mode,
+                    "temperature": req.temperature,
+                    "max_tokens": req.max_tokens,
+                    "system_chars": len(sys_msg),
+                    "user_chars": len(user_msg),
+                    "system_preview": sys_msg[:160] + ("…" if len(sys_msg) > 160 else ""),
+                    "user_preview": user_msg[:400] + ("…" if len(user_msg) > 400 else ""),
+                    "api_key": cfg.masked_key(),
+                    "note": "dry-run 未发起网络请求；预览不含密钥。",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    try:
+        resp = run_task(args.task, payload, client=AIClient(cfg))
+    except AIError as exc:
+        _p(f"[AI 错误 {exc.code}] {exc}")
+        return _ai_exit_code(exc)
+    if getattr(args, "json", False):
+        _p(json.dumps(resp.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    if resp.parsed is not None:
+        _p(json.dumps(resp.parsed, ensure_ascii=False, indent=2))
+    else:
+        _p(resp.text)
+    _p(
+        f"\n[用量] task={resp.task} provider={resp.provider} model={resp.model} attempts={resp.attempts} "
+        f"latency={resp.latency_ms}ms tokens={resp.usage.total_tokens} cost_est={resp.usage.cost_estimate}"
+    )
     return 0
 
 
@@ -426,6 +539,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("paper-universe", help="生成/重置离线模拟盘标的池配置（默认取信号观察池）")
     p.add_argument("--ranking", action="store_true", help="改为按最新打分前列生成（主板50/创业板15/ETF10）")
     p.set_defaults(func=cmd_paper_universe)
+
+    p = sub.add_parser("ai-status", help="查看 AI 接入模块配置状态（只显示密钥掩码，不发请求）")
+    p.set_defaults(func=cmd_ai_status)
+
+    p = sub.add_parser("ai-run", help="通过统一入口运行一个 AI 分析任务（--dry-run 不发请求；真实调用需本地配置密钥）")
+    p.add_argument("--task", default=None, help="任务名（内置：daily_review / factor_explain / freeform）")
+    p.add_argument("--list-tasks", action="store_true", help="列出已注册任务")
+    p.add_argument("--input", default=None, help="输入 JSON 文件路径；- 表示从标准输入读取")
+    p.add_argument("--input-json", default=None, help="直接以内联 JSON 字符串作为输入")
+    p.add_argument("--dry-run", action="store_true", help="只打印将发送的请求摘要，不发起网络请求（不需要密钥）")
+    p.add_argument("--json", action="store_true", help="以 JSON 输出完整响应（含 parsed/usage/attempts）")
+    p.set_defaults(func=cmd_ai_run)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)
