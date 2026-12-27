@@ -682,7 +682,7 @@
     const pts = vals.map((v, i) => `${xs(i).toFixed(1)},${ys(v).toFixed(1)}`).join(" ");
     const last = vals[vals.length - 1];
     return `<svg class="cd-spark" viewBox="0 0 ${w} ${h}" role="img" aria-label="轮动排名轨迹">
-      <line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}" stroke="rgba(126,160,203,0.18)" stroke-width="1"/>
+      <line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}" stroke="var(--line)" stroke-width="1"/>
       <polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
       <circle cx="${xs(vals.length - 1).toFixed(1)}" cy="${ys(last).toFixed(1)}" r="2.4" fill="var(--accent)"/>
     </svg>`;
