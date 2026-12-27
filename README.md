@@ -1,5 +1,7 @@
 # 大A个人量化工作台（首版）
 
+仓库：<https://github.com/long-delight/quant-model> · 线上页面（GitHub Pages）：<https://long-delight.github.io/quant-model/>
+
 面向个人使用的 A 股小型量化研究/辅助系统：**多因子打分选股、市场广度与涨停复盘、离线静态页面**。  
 仅个人研究学习使用，不商用；**离线模拟、不接券商、不接实盘**；不荐股、不代下单、不承诺收益。
 
@@ -20,7 +22,7 @@
 | 严谨回测 / 历史胜率 | 规划中 | 下阶段：样本外、交易成本、A股约束、过拟合检验；当前页面不展示任何回测曲线或绩效 |
 | 个股K线 & 买卖点 / 5m做T | 规划中 | 日线买卖点后续；5m 仅参考展示，不纳入日线回测 |
 | 模拟盘 / 实时监控 / AI | 后置 | 离线模拟、不接实盘；AI 首版不接入 |
-| 云端定时（B 方案） | 未配置 | 需你把代码推到 GitHub 后再启用 Actions + Pages；当前 A 方案本地一键刷新可用 |
+| 云端定时（B 方案） | **已启用** | 公开仓库 `long-delight/quant-model`；Pages 的 Source = GitHub Actions；`refresh-quant-dashboard` 首次手动运行成功（2026-12-27，约 8 分钟），线上页面：<https://long-delight.github.io/quant-model/> |
 
 ### 首版实跑结果（2026-12-25 交易日，2026-12-26 生成）
 
@@ -173,15 +175,16 @@ python -m venv .venv
 5. **云端定时（B 方案）+ 本地兜底（A 方案）**：GitHub Actions 盘后抓数生成静态站 → Pages 手机可看；本地 `refresh` 一键兜底。
 6. **AI 接入（可选）**：仅在你确认 API 预算后加入 AI 复盘/解释，不做 AI 自动调参主导权重。
 
-## 10. 云端定时（B 方案）准备说明
+## 10. 云端定时（B 方案）已启用
 
-仓库已附带 `.github/workflows/refresh.yml`，但**尚未启用**（需要你先推到自己的 GitHub 仓库）：
-
-1. 推送后在仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**；
-2. 工作流默认每个工作日北京时间 18:30（UTC 10:30）自动运行，也可在 Actions 页手动触发；
-3. 工作流会缓存 `data/quant.db`，每日只增量拉取；缓存失效时自动全量重拉（约 10~15 分钟）；
-4. 免费账号的 GitHub Pages 需要公开仓库；若必须私有仓库，可改用 Cloudflare Pages 等免费静态托管，代码与 `web/` 产物不变；
-5. 若云端定时失败，本地 `python -m quantlab refresh` 仍可随时生成同一份静态站点（A 方案兜底）。个人交易记录等敏感数据首版不写入站点，也不会进云端仓库。
+- 仓库：<https://github.com/long-delight/quant-model>（Public）；线上页面：<https://long-delight.github.io/quant-model/>。
+- **Pages**：已开启，Source = **GitHub Actions**（`build_type=workflow`），HTTPS 强制开启。
+- **Actions**：`.github/workflows/refresh.yml` 处于 active；默认每个工作日北京时间 18:30（UTC 10:30）运行，也可在 Actions 页手动触发（`workflow_dispatch`）。
+- **首次验证**：手动触发运行 <https://github.com/long-delight/quant-model/actions/runs/52052215857> 成功（refresh + deploy 两个 job 均 success，约 8 分钟）；线上 `index.html`、`assets/*`、`data/bundle.js` 均返回 200，数据日 2026-12-25。
+- **缓存**：工作流缓存 `data/quant.db`（使用 `actions/cache`，每次以 `quant-db-<run_id>` 保存、按 `quant-db-` 恢复最近一份）；首次或缓存失效时自动全量重拉（约 5~10 分钟）。
+- **本地兜底（A 方案）**：云端失败时，本地 `python -m quantlab refresh` 仍可生成同一份静态站点；把 `web/` 发到手机或本地打开即可。
+- **说明**：GitHub Free 的 Pages 要求公开仓库（已选 Public）；`.gitignore` 已排除 `.workbuddy/`、`开发资源/`、`data/screenshots/`、`data/quant.db` 与 `web/data/*`，仓库只含源码/配置/测试/工作流，页面数据由 Actions 每次生成。
+- 若以后改为私有仓库，需 GitHub Pro/Team 才能用 Pages（或改 Cloudflare Pages 等）；AI 相关调用仍按约定后置。
 
 ## 11. 合规与风险声明
 
