@@ -105,7 +105,7 @@
     const srcText = Object.values(sources).join("；") || "—";
     $("footer").innerHTML =
       `<b>免责声明：</b>${esc(meta.disclaimer || "仅用于个人研究，不构成投资建议。")}<br/>` +
-      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）；个股K线买卖点为日线规则信号（signal-v1，16 指标加权，历史胜率相对沪深300、含成本调整口径，详见「03 个股K线」）。龙虎榜、融资、财务等因子尚未接入；模拟盘/实时监控/AI 为后续阶段。<br/>` +
+      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）；个股K线买卖点为日线规则信号（signal-v1，16 指标加权，历史胜率相对沪深300、含成本调整口径，详见「03 个股K线」）。龙虎榜、融资、财务等因子尚未接入；离线模拟盘为浏览器本地演练（localStorage，不接券商/实盘，详见「06 模拟盘」）；实时监控/AI 为后续阶段。<br/>` +
       `<b>版本：</b>v${esc(meta.version || "0.1.0")} · 页面数据生成于 ${esc(meta.generated_at || "—")} · ` +
       `本页面仅读取本地 <code>web/data/bundle.js</code>，不上传任何数据。`;
   }
@@ -1528,6 +1528,668 @@
     renderSigGlobal();
   });
 
+  // ================= Tab 06 离线模拟盘（浏览器本地） =================
+  const paperData = DATA.paper || { available: false, reason: "尚未生成模拟盘数据" };
+  const PAPER_STORAGE_KEY = "quantlab.paper.v1";
+  const paperUI = {
+    market: null,
+    store: null,
+    storageOk: true,
+    form: { code: null, side: "buy", orderType: "market", price: "", qty: "100" },
+  };
+
+  const moneyFmt = (v) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    return "¥" + Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  const moneySignedFmt = (v) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    return (n > 0 ? "+" : n < 0 ? "-" : "") + "¥" + Math.abs(n).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  const ratioPctFmt = (v, d = 2) => (v == null || Number.isNaN(Number(v)) ? "—" : (Number(v) * 100).toFixed(d) + "%");
+  const ratioSignedPctFmt = (v, d = 2) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v) * 100;
+    return (n > 0 ? "+" : "") + n.toFixed(d) + "%";
+  };
+  const paperCls = (v) => (v == null || Number.isNaN(Number(v)) ? "" : Number(v) > 0 ? "up" : Number(v) < 0 ? "down" : "");
+
+  function paperSave() {
+    if (!paperUI.store) return;
+    try {
+      localStorage.setItem(PAPER_STORAGE_KEY, JSON.stringify(paperUI.store));
+      paperUI.storageOk = true;
+    } catch (e) {
+      paperUI.storageOk = false;
+    }
+  }
+
+  function paperLoad() {
+    let st = null;
+    try {
+      const raw = localStorage.getItem(PAPER_STORAGE_KEY);
+      if (raw) st = JSON.parse(raw);
+    } catch (e) {
+      paperUI.storageOk = false;
+    }
+    if (!st || typeof st !== "object" || !st.accounts || typeof st.accounts !== "object") {
+      st = { version: window.PaperEngine.VERSION, activeAccount: "默认模拟账户", accounts: {} };
+    }
+    const names = Object.keys(st.accounts);
+    if (!names.length) {
+      const name = "默认模拟账户";
+      st.accounts[name] = window.PaperEngine.createAccount(name, paperUI.market, paperUI.market.config);
+      st.activeAccount = name;
+    } else if (!st.activeAccount || !st.accounts[st.activeAccount]) {
+      st.activeAccount = names[0];
+    }
+    paperUI.store = st;
+  }
+
+  function paperAcct() {
+    return paperUI.store && paperUI.store.accounts ? paperUI.store.accounts[paperUI.store.activeAccount] : null;
+  }
+
+  function paperSync() {
+    const acc = paperAcct();
+    if (!acc || !paperUI.market) return;
+    const res = window.PaperEngine.syncAccount(acc, paperUI.market, paperUI.market.config);
+    if (res.changed) paperSave();
+  }
+
+  function paperShowNotice(kind, text) {
+    const el = $("paper-order-msg");
+    if (!el) return;
+    if (!text) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    el.className = "notice " + (kind === "error" ? "danger" : kind === "ok" ? "ok" : "");
+    el.innerHTML = esc(text);
+    el.classList.remove("hidden");
+  }
+
+  function renderPaperHead() {
+    const m = paperUI.market;
+    const cfg = m.config;
+    $("paper-subtitle").textContent =
+      `离线模拟 · 不接券商/实盘 · 账户与委托只保存在当前浏览器本地（localStorage）· 数据日 ${m.trade_date || "—"} · 初始资金 ${moneyFmt(cfg.initial_capital)}`;
+    $("paper-head-chips").innerHTML = [
+      `<span class="chip accent">数据日 <b>${esc(m.trade_date || "—")}</b></span>`,
+      `<span class="chip">模拟池 <b>${m.universe.length}</b> 只</span>`,
+      `<span class="chip">T+1 · 整手 ${cfg.lot_size} 股</span>`,
+      `<span class="chip">${paperUI.storageOk ? "本地 localStorage 保存" : "本地存储不可用，仅当前页面"}</span>`,
+    ].join("");
+  }
+
+  function renderPaperRules() {
+    const cfg = paperUI.market.config;
+    const lp = cfg.limit_pct || {};
+    const items = [
+      ["佣金", `万 ${(cfg.commission_rate * 10000).toFixed(1)}，最低 ${moneyFmt(cfg.min_commission)}（双向）`],
+      ["印花税", `${(cfg.stamp_duty * 100).toFixed(2)}%（仅卖出股票，ETF 免）`],
+      ["过户费", `${(cfg.transfer_fee * 100).toFixed(3)}%（双向）`],
+      ["滑点", `${(cfg.slippage * 100).toFixed(1)}%/边（市价买上浮/卖下浮；限价单成交不超限价）`],
+      ["整手", `买入须 ${cfg.lot_size} 股整数倍；一手金额 > 总资产 ${(cfg.max_lot_pct_of_asset * 100).toFixed(0)}% 不可买`],
+      ["仓位", `单票市值 ≤ 总资产 ${(cfg.max_single_position_pct * 100).toFixed(0)}%（买入与成交时复核）`],
+      ["涨跌停", `主板/ETF ${(Number(lp.main || 0.1) * 100).toFixed(0)}% · 创业板 ${(Number(lp.chinext || 0.2) * 100).toFixed(0)}%（前复权近似，容差 0.3 个百分点）`],
+      ["T+1", "当日买入股份次日才可卖出；限价卖单可当日挂、次日撮合"],
+    ];
+    $("paper-rules").innerHTML = items.map(([k, v]) => `<div class="paper-rule"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
+  }
+
+  function renderPaperAccounts() {
+    const sel = $("paper-account-select");
+    const names = Object.keys(paperUI.store.accounts);
+    sel.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.value = paperUI.store.activeAccount;
+  }
+
+  function paperInitStockOptions() {
+    const m = paperUI.market;
+    $("paper-stock-select").innerHTML = m.universe.map((u) =>
+      `<option value="${esc(u.c)}">${esc(u.n)}（${esc(u.c)}）${u.p === "etf" ? " · ETF" : u.p === "chinext" ? " · 创业板" : ""}</option>`
+    ).join("");
+  }
+
+  function renderPaperQuote() {
+    const m = paperUI.market;
+    const code = paperUI.form.code;
+    const q = window.PaperEngine.quoteOf(m, code);
+    const box = $("paper-quote");
+    if (!q) {
+      box.innerHTML = '<div class="notice">未找到该标的行情数据。</div>';
+      return;
+    }
+    const acc = paperAcct();
+    const pos = acc ? acc.positions[code] : null;
+    const sellable = pos ? Math.max(0, pos.qty - (pos.frozen_qty || 0) - (pos.unavailable_qty || 0)) : 0;
+    const sum = acc ? window.PaperEngine.summary(acc, m, m.config) : null;
+    const total = sum ? sum.total_assets : (acc ? acc.cash : 0);
+    const pctRaw = q.pct * 100;
+    const badges = [];
+    if (!q.active) badges.push('<span class="sig-badge sig-watch">停牌/无当日行情</span>');
+    else if (q.limitUp) badges.push('<span class="sig-badge sig-buy">收盘涨停（近似）</span>');
+    else if (q.limitDown) badges.push('<span class="sig-badge sig-sell">收盘跌停（近似）</span>');
+    else badges.push('<span class="sig-badge sig-watch">正常交易</span>');
+    const decimals = q.pool === "etf" ? 3 : 2;
+    box.innerHTML = `
+      <div class="paper-quote-head">
+        <div><b>${esc(q.name)}</b> <span class="sig-code">${esc(q.code)}</span> ${sigPoolTag(q.pool)} ${badges.join(" ")}</div>
+      </div>
+      <div class="paper-quote-price">
+        <span class="paper-big-price ${pctClass(pctRaw)}">${fmt(q.price, decimals)}</span>
+        <span class="${pctClass(pctRaw)}">${fmtSignedPct(pctRaw)}</span>
+        <span class="muted small">最新行情日 ${esc(q.date)}${q.date !== m.trade_date ? "（非最新交易日，停牌）" : ""}</span>
+      </div>
+      <div class="paper-quote-grid">
+        <div><span>前收（前复权）</span><b>${fmt(q.prevClose, decimals)}</b></div>
+        <div><span>涨跌停幅度</span><b>±${(q.limitPct * 100).toFixed(0)}%</b></div>
+        <div><span>一手（${m.config.lot_size} 股）金额</span><b>${moneyFmt(q.price * m.config.lot_size)}</b></div>
+        <div><span>一手 / 当前总资产</span><b>${total > 0 ? ratioPctFmt(q.price * m.config.lot_size / total, 1) : "—"}</b></div>
+        <div><span>当前持仓</span><b>${pos ? Number(pos.qty).toLocaleString("zh-CN") + " 股" : "0 股"}</b></div>
+        <div><span>可卖（T+1）</span><b>${pos ? sellable.toLocaleString("zh-CN") + " 股" : "0 股"}</b></div>
+        <div><span>冻结（挂卖单）</span><b>${pos ? Number(pos.frozen_qty || 0).toLocaleString("zh-CN") + " 股" : "0 股"}</b></div>
+        <div><span>当日买入锁定</span><b>${pos ? Number(pos.unavailable_qty || 0).toLocaleString("zh-CN") + " 股" : "0 股"}</b></div>
+      </div>`;
+  }
+
+  function renderPaperFormControls() {
+    const m = paperUI.market;
+    const acc = paperAcct();
+    const cfg = m.config;
+    const f = paperUI.form;
+    if (!f.code || !m.stocks[f.code]) f.code = m.universe.length ? m.universe[0].c : null;
+    $("paper-stock-select").value = f.code || "";
+    $("paper-type-select").value = f.orderType;
+    document.querySelectorAll("#paper-side-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.paperSide === f.side));
+    $("paper-price-wrap").classList.toggle("hidden", f.orderType !== "limit");
+    const pEl = $("paper-price-input");
+    if (pEl.value !== String(f.price == null ? "" : f.price)) pEl.value = f.price == null ? "" : f.price;
+    const qEl = $("paper-qty-input");
+    if (qEl.value !== String(f.qty == null ? "" : f.qty)) qEl.value = f.qty == null ? "" : f.qty;
+    const quote = window.PaperEngine.quoteOf(m, f.code);
+    const limitPx = f.orderType === "limit" ? Number(f.price) : null;
+    const maxQty = f.side === "buy"
+      ? window.PaperEngine.maxBuyQty(acc, m, cfg, f.code, f.orderType, limitPx)
+      : window.PaperEngine.maxSellQty(acc, f.code, f.orderType);
+    const quick = [100, 300, 500, 1000].map((q) => `<button class="btn ghost paper-quick-btn" type="button" data-qty="${q}">${q}</button>`).join("");
+    $("paper-quick-qty").innerHTML =
+      quick + `<button class="btn ghost paper-quick-btn" type="button" data-qty="${maxQty}" ${maxQty > 0 ? "" : "disabled"}>最大可${f.side === "buy" ? "买" : "卖"} ${maxQty}</button>`;
+    $("paper-submit").textContent = f.side === "buy" ? "提交模拟买入" : "提交模拟卖出";
+    if (!quote) return;
+  }
+
+  function renderPaperEstimate() {
+    const m = paperUI.market;
+    const acc = paperAcct();
+    const cfg = m.config;
+    const f = paperUI.form;
+    const box = $("paper-estimate");
+    const qty = Number(f.qty);
+    const limitPx = Number(f.price);
+    const empty = !f.code || !Number.isFinite(qty) || qty <= 0 || (f.orderType === "limit" && !(limitPx > 0));
+    if (empty) {
+      box.innerHTML = '<div class="paper-est-box"><b>输入数量（限价单还需填写限价）后显示费用、资金与仓位预估</b></div>';
+      return;
+    }
+    const pv = window.PaperEngine.previewOrder(acc, m, cfg, {
+      code: f.code, side: f.side, orderType: f.orderType,
+      price: f.orderType === "limit" ? limitPx : null, qty,
+    });
+    if (!pv.ok) {
+      box.innerHTML = `<div class="paper-est-box bad"><b>${esc(pv.error)}</b></div>`;
+      return;
+    }
+    const maxQty = f.side === "buy"
+      ? window.PaperEngine.maxBuyQty(acc, m, cfg, f.code, f.orderType, f.orderType === "limit" ? limitPx : null)
+      : window.PaperEngine.maxSellQty(acc, f.code, f.orderType);
+    const q = pv.quote;
+    const dec = q.pool === "etf" ? 3 : 2;
+    box.innerHTML = `<div class="paper-est-box ok">
+      <div class="paper-est-grid">
+        <div><span>预估成交价</span><b>¥${fmt(pv.price, 3)}</b></div>
+        <div><span>成交金额</span><b>${moneyFmt(pv.gross)}</b></div>
+        <div><span>费用（佣 ${moneyFmt(pv.fees.commission)} / 印 ${moneyFmt(pv.fees.stamp)} / 过 ${moneyFmt(pv.fees.transfer)}）</span><b>${moneyFmt(pv.fees.total)}</b></div>
+        <div><span>${esc(pv.label)}</span><b>${moneyFmt(pv.total)}</b></div>
+      </div>
+      <div class="paper-est-note">
+        可用资金 ${moneyFmt(pv.availableCash)} · 最大可${f.side === "buy" ? "买" : "卖"} ${maxQty} 股 · 单票上限 ${moneyFmt(cfg.max_single_position_pct * pv.totalAsset)}${f.side === "sell" ? ` · 卖出预计已实现盈亏 ${moneySignedFmt(pv.realizedEstimate)}` : ""}
+      </div>
+    </div>`;
+  }
+
+  function renderPaperSummary(sum) {
+    const cards = [
+      { label: "总资产", value: moneyFmt(sum.total_assets), cls: paperCls(sum.total_pnl), note: `初始 ${moneyFmt(sum.initial_capital)} · 累计 ${moneySignedFmt(sum.total_pnl)}（${ratioSignedPctFmt(sum.total_pnl_pct)}）` },
+      { label: "可用资金", value: moneyFmt(sum.available_cash), cls: "", note: `现金 ${moneyFmt(sum.cash)} · 挂单冻结 ${moneyFmt(sum.frozen_cash)}` },
+      { label: "持仓市值", value: moneyFmt(sum.market_value), cls: "", note: `${sum.positions_count} 只持仓 · 仓位 ${ratioPctFmt(sum.total_assets > 0 ? sum.market_value / sum.total_assets : 0, 1)}` },
+      { label: "浮动盈亏", value: moneySignedFmt(sum.unrealized_pnl), cls: paperCls(sum.unrealized_pnl), note: `已实现 ${moneySignedFmt(sum.realized_pnl)} · 手续费合计 ${moneyFmt(sum.fees_total)}` },
+      { label: "当日盈亏", value: sum.day_pnl == null ? "—" : moneySignedFmt(sum.day_pnl), cls: paperCls(sum.day_pnl), note: `最新交易日 ${sum.latest_date || "—"} · 待撮合 ${sum.pending_count} 笔 · 成交 ${sum.trades_count} 笔` },
+    ];
+    $("paper-summary").innerHTML = cards.map((c) => `
+      <div class="sum-card">
+        <div class="sum-label">${esc(c.label)}</div>
+        <div class="sum-value ${c.cls}">${esc(c.value)}</div>
+        <div class="sum-note">${esc(c.note)}</div>
+      </div>`).join("");
+  }
+
+  function renderPaperPositions(sum) {
+    const rows = sum.positions || [];
+    if (!rows.length) {
+      $("paper-positions-table").innerHTML = `<thead><tr><th>标的</th><th class="num">持仓</th><th class="num">可卖(T+1)</th><th class="num">成本价</th><th class="num">现价</th><th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">仓位</th><th>操作</th></tr></thead>
+        <tbody><tr><td colspan="9" class="muted">暂无持仓。请在上方选择标的与数量提交模拟买单（仅模拟演练，不构成投资建议）。</td></tr></tbody>`;
+      $("paper-positions-note").textContent = "暂无持仓 · T+1 当日买入次日可卖 · 现价取最新交易日收盘（停牌用最后可得收盘）";
+      return;
+    }
+    const body = rows.map((p) => {
+      const pool = (paperUI.market.stocks[p.code] || {}).p || "main";
+      const sellable = p.sellable_now || 0;
+      const lockSub = p.unavailable_qty > 0 ? `<span class="cell-sub">当日买入锁定 ${Number(p.unavailable_qty).toLocaleString("zh-CN")}</span>` : "";
+      const frozenSub = p.frozen_qty > 0 ? `<span class="cell-sub">挂单冻结 ${Number(p.frozen_qty).toLocaleString("zh-CN")}</span>` : "";
+      return `<tr>
+        <td><div class="stock-cell"><span class="nm">${esc(p.name)}</span><span class="cd">${esc(p.code)}</span> ${sigPoolTag(pool)}</div></td>
+        <td class="num">${Number(p.qty).toLocaleString("zh-CN")}</td>
+        <td class="num">${Number(sellable).toLocaleString("zh-CN")}${lockSub}</td>
+        <td class="num">${fmt(p.avg_cost, 4)}</td>
+        <td class="num">${fmt(p.price, 3)}</td>
+        <td class="num">${moneyFmt(p.market_value)}</td>
+        <td class="num ${paperCls(p.pnl)}">${moneySignedFmt(p.pnl)}</td>
+        <td class="num ${paperCls(p.pnl_pct)}">${ratioSignedPctFmt(p.pnl_pct)}</td>
+        <td class="num">${ratioPctFmt(p.weight, 1)}</td>
+        <td class="paper-actions">
+          <button class="btn ghost paper-mini-btn paper-pos-btn" type="button" data-code="${esc(p.code)}" data-side="buy">买</button>
+          <button class="btn ghost paper-mini-btn paper-pos-btn" type="button" data-code="${esc(p.code)}" data-side="sell" ${sellable > 0 ? "" : "disabled title=\"T+1 或挂单冻结中，暂无可卖数量\""}>卖</button>
+          ${frozenSub}
+        </td>
+      </tr>`;
+    }).join("");
+    $("paper-positions-table").innerHTML = `<thead><tr><th>标的</th><th class="num">持仓(股)</th><th class="num">可卖(T+1)</th><th class="num">成本价</th><th class="num">现价</th><th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">盈亏%</th><th class="num">仓位</th><th>操作</th></tr></thead><tbody>${body}</tbody>`;
+    $("paper-positions-note").textContent =
+      `持仓 ${rows.length} 只 · 成本价含买入费用 · 现价取最新交易日收盘（停牌用最后可得收盘） · 可卖数量已扣除 T+1 锁定与挂单冻结 · 单票上限 ${(paperUI.market.config.max_single_position_pct * 100).toFixed(0)}%`;
+  }
+
+  function renderPaperOrders(acc) {
+    const orders = (acc.orders || []).slice().sort((a, b) => b.id - a.id);
+    const stLabel = { pending: "待成交", filled: "已成交", rejected: "已拒绝", expired: "已失效", cancelled: "已撤单" };
+    if (!orders.length) {
+      $("paper-orders-table").innerHTML = `<thead><tr><th>委托时间</th><th>标的</th><th>方向</th><th>类型</th><th class="num">委托价</th><th class="num">数量</th><th>状态</th><th>成交价 / 说明</th><th>操作</th></tr></thead>
+        <tbody><tr><td colspan="9" class="muted">暂无委托记录。</td></tr></tbody>`;
+      $("paper-orders-note").textContent = "限价单在下一交易日K线更新后自动撮合：触及限价成交，未触及自动失效；停牌/开盘涨跌停拒绝并解冻资金或股份；当日有效。";
+      return;
+    }
+    const body = orders.map((o) => {
+      const sideTxt = o.side === "buy" ? '<span class="sig-badge sig-buy">买入</span>' : '<span class="sig-badge sig-sell">卖出</span>';
+      const typeTxt = o.order_type === "limit" ? "限价" : "市价";
+      const priceTxt = o.order_type === "limit" ? fmt(o.price, 3) : "市价";
+      const fillTxt = o.status === "filled"
+        ? `¥${fmt(o.fill_price, 3)} · ${esc(o.fill_date || "")}`
+        : esc(o.reason || (o.status === "pending" ? "等待下一交易日撮合" : "—"));
+      return `<tr>
+        <td>${esc(o.submit_at || o.submit_date || "—")}</td>
+        <td><span class="nm">${esc(o.name || "")}</span><span class="cd">${esc(o.code)}</span></td>
+        <td>${sideTxt}</td>
+        <td>${typeTxt}</td>
+        <td class="num">${priceTxt}</td>
+        <td class="num">${Number(o.qty).toLocaleString("zh-CN")}</td>
+        <td><span class="paper-status st-${esc(o.status)}">${esc(stLabel[o.status] || o.status)}</span></td>
+        <td class="paper-reason">${fillTxt}</td>
+        <td>${o.status === "pending" ? `<button class="btn ghost paper-mini-btn paper-cancel-btn" type="button" data-order-id="${o.id}">撤单</button>` : "—"}</td>
+      </tr>`;
+    }).join("");
+    $("paper-orders-table").innerHTML = `<thead><tr><th>委托时间</th><th>标的</th><th>方向</th><th>类型</th><th class="num">委托价</th><th class="num">数量</th><th>状态</th><th>成交价 / 说明</th><th>操作</th></tr></thead><tbody>${body}</tbody>`;
+    $("paper-orders-note").textContent =
+      `共 ${orders.length} 笔（待成交 ${orders.filter((o) => o.status === "pending").length} 笔）· 限价单下一交易日有效；市价单即时按最新收盘模拟；拒绝/失效原因见说明列。`;
+  }
+
+  function renderPaperTrades(acc) {
+    const trades = (acc.trades || []).slice().sort((a, b) => b.id - a.id);
+    if (!trades.length) {
+      $("paper-trades-table").innerHTML = `<thead><tr><th>成交时间</th><th>标的</th><th>方向</th><th>类型</th><th class="num">数量</th><th class="num">成交价</th><th class="num">成交额</th><th class="num">费用</th><th class="num">现金变动</th><th class="num">已实现盈亏</th></tr></thead>
+        <tbody><tr><td colspan="10" class="muted">暂无成交记录。提交模拟委托后，成交会写入交易日志（不接券商、不产生真实委托）。</td></tr></tbody>`;
+      $("paper-trades-note").textContent = "交易日志只记录本浏览器模拟成交；费用 = 佣金 + 印花税（卖股票） + 过户费；已实现盈亏仅卖出成交有值（含买卖费用）。";
+      return;
+    }
+    const body = trades.map((t) => {
+      const sideTxt = t.side === "buy" ? '<span class="sig-badge sig-buy">买入</span>' : '<span class="sig-badge sig-sell">卖出</span>';
+      const feeTitle = `佣金 ${fmt(t.commission, 2)} + 印花税 ${fmt(t.stamp, 2)} + 过户费 ${fmt(t.transfer, 2)}`;
+      const tstamp = t.date ? `${t.date}${t.time && t.time.length >= 19 ? " " + t.time.slice(11) : ""}` : (t.time || "—");
+      return `<tr>
+        <td>${esc(tstamp)}</td>
+        <td><span class="nm">${esc(t.name || "")}</span><span class="cd">${esc(t.code)}</span></td>
+        <td>${sideTxt}</td>
+        <td>${t.order_type === "limit" ? "限价" : "市价"}</td>
+        <td class="num">${Number(t.qty).toLocaleString("zh-CN")}</td>
+        <td class="num">${fmt(t.price, 3)}</td>
+        <td class="num">${moneyFmt(t.gross)}</td>
+        <td class="num" title="${esc(feeTitle)}">${moneyFmt(t.fee)}</td>
+        <td class="num ${paperCls(t.cash_change)}">${moneySignedFmt(t.cash_change)}</td>
+        <td class="num ${paperCls(t.realized_pnl)}">${t.realized_pnl == null ? "—" : moneySignedFmt(t.realized_pnl)}</td>
+      </tr>`;
+    }).join("");
+    $("paper-trades-table").innerHTML = `<thead><tr><th>成交时间</th><th>标的</th><th>方向</th><th>类型</th><th class="num">数量</th><th class="num">成交价</th><th class="num">成交额</th><th class="num">费用</th><th class="num">现金变动</th><th class="num">已实现盈亏</th></tr></thead><tbody>${body}</tbody>`;
+    $("paper-trades-note").textContent =
+      `共 ${trades.length} 笔成交 · 累计费用 ${moneyFmt(trades.reduce((a, t) => a + (Number(t.fee) || 0), 0))} · 鼠标悬停“费用”可见佣金/印花税/过户费明细。`;
+  }
+
+  function paperCurveSvg(acc) {
+    const pts = (acc.equity || []).filter((e) => e && Number(e.total) > 0);
+    const W = 900, H = 250;
+    if (!pts.length) return `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" class="bt-axis-text">暂无净值数据</text>`;
+    const cfg = paperUI.market.config;
+    const init = Number(acc.initial_capital) || cfg.initial_capital;
+    const dates = paperUI.market.dates || [];
+    const bench = paperUI.market.benchmark || [];
+    const bmap = new Map(dates.map((d, i) => [d, bench[i]]));
+    let baseBench = null;
+    for (const p of pts) {
+      const b = bmap.get(p.date);
+      if (b != null && b > 0) { baseBench = b; break; }
+    }
+    const series = pts.map((p) => {
+      const b = bmap.get(p.date);
+      return {
+        date: p.date,
+        s: Number(p.total) / init,
+        b: baseBench && b != null && b > 0 ? b / baseBench : null,
+      };
+    });
+    const vals = [];
+    series.forEach((x) => { vals.push(x.s); if (x.b != null) vals.push(x.b); });
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
+    if (hi - lo < 1e-6) { hi += 0.01; lo -= 0.01; }
+    const padV = (hi - lo) * 0.08;
+    lo -= padV; hi += padV;
+    const padL = 56, padR = 14, padT = 14, padB = 28;
+    const n = series.length;
+    const xAt = (i) => (n === 1 ? (padL + W - padR) / 2 : padL + (i / (n - 1)) * (W - padL - padR));
+    const yAt = (v) => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+    let out = "";
+    for (let g = 0; g <= 4; g += 1) {
+      const val = hi - (hi - lo) * g / 4;
+      const y = yAt(val);
+      out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="bt-grid-line"/>`;
+      out += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="bt-axis-text">${val.toFixed(3)}</text>`;
+    }
+    const ticks = n === 1 ? [0] : Array.from(new Set([0, Math.floor((n - 1) / 2), n - 1]));
+    ticks.forEach((i, k) => {
+      const anchor = n === 1 ? "middle" : k === 0 ? "start" : k === ticks.length - 1 ? "end" : "middle";
+      out += `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" class="bt-axis-text">${esc(series[i].date)}</text>`;
+    });
+    // 基准线（分段处理缺失）
+    let seg = "", segs = [];
+    series.forEach((x, i) => {
+      if (x.b == null) { if (seg) { segs.push(seg); seg = ""; } return; }
+      seg += `${seg ? "L" : "M"}${xAt(i).toFixed(1)},${yAt(x.b).toFixed(1)}`;
+    });
+    if (seg) segs.push(seg);
+    if (segs.length) out += `<path d="${segs.join(" ")}" class="bt-line-bench"/>`;
+    out += `<polyline class="bt-line-strategy" points="${series.map((x, i) => `${xAt(i).toFixed(1)},${yAt(x.s).toFixed(1)}`).join(" ")}"/>`;
+    const last = series[series.length - 1];
+    out += `<circle cx="${xAt(n - 1).toFixed(1)}" cy="${yAt(last.s).toFixed(1)}" r="3" class="bt-dot-strategy"/>`;
+    return out;
+  }
+
+  function renderPaperCurve(acc, sum) {
+    const pts = (acc.equity || []).filter((e) => e && Number(e.total) > 0);
+    $("paper-curve-svg").innerHTML = paperCurveSvg(acc);
+    const first = pts.length ? pts[0].date : "—";
+    const last = pts.length ? pts[pts.length - 1].date : "—";
+    const hasBench = (paperUI.market.benchmark || []).some((x) => x != null && x > 0);
+    $("paper-curve-note").textContent =
+      `起始 ${first} ~ ${last} · ${pts.length} 个交易日 · 初始资金 ${moneyFmt(sum.initial_capital)} · 最新总资产 ${moneyFmt(sum.total_assets)}` +
+      (pts.length <= 1 ? " · 目前仅 1 个交易日，后续数据更新后自动追加新交易日净值" : "") +
+      (hasBench ? " · 基准：沪深300（同起点归一）" : " · 基准数据缺失");
+  }
+
+  function renderPaperAll() {
+    if (!paperUI.market || !paperUI.store) return;
+    paperSync();
+    const m = paperUI.market;
+    const acc = paperAcct();
+    const sum = window.PaperEngine.summary(acc, m, m.config);
+    renderPaperHead();
+    renderPaperRules();
+    renderPaperAccounts();
+    renderPaperQuote();
+    renderPaperFormControls();
+    renderPaperEstimate();
+    renderPaperSummary(sum);
+    renderPaperPositions(sum);
+    renderPaperOrders(acc);
+    renderPaperTrades(acc);
+    renderPaperCurve(acc, sum);
+    $("paper-notes").innerHTML = (paperData.notes || []).map((n) => `<p>· ${esc(n)}</p>`).join("");
+  }
+
+  function renderPaper() {
+    const unavail = $("paper-unavailable");
+    const body = $("paper-body");
+    if (!paperData || !paperData.available || !window.PaperEngine) {
+      body.classList.add("hidden");
+      unavail.classList.remove("hidden");
+      $("paper-subtitle").textContent = "模拟盘数据尚未生成";
+      $("paper-head-chips").innerHTML = "";
+      unavail.innerHTML = `<b>离线模拟盘暂不可用</b>：${esc((paperData && paperData.reason) || "未找到模拟盘数据")}。请在项目目录运行 <code>python -m quantlab build-web</code>（或 refresh）重新生成页面数据；并确认已加载 <code>web/assets/paper.js</code>。`;
+      return;
+    }
+    if (!paperUI.market) {
+      const m = window.PaperEngine.buildMarket(paperData, signalsData, paperData.config || {});
+      if (!m.universe.length) {
+        body.classList.add("hidden");
+        unavail.classList.remove("hidden");
+        unavail.innerHTML = "<b>模拟盘标的池为空</b>：请检查 <code>config/paper_universe.json</code> 与本地日线库，然后重新运行 <code>python -m quantlab build-web</code>。";
+        return;
+      }
+      paperUI.market = m;
+      paperLoad();
+      paperInitStockOptions();
+      if (!paperUI.form.code || !m.stocks[paperUI.form.code]) paperUI.form.code = m.universe[0].c;
+      // 首次渲染不自动写入（localStorage 不可用时仍可在内存中演练）
+      const res = window.PaperEngine.syncAccount(paperAcct(), m, m.config);
+      if (res.changed) paperSave();
+      else if (paperUI.storageOk) paperSave();
+    }
+    unavail.classList.add("hidden");
+    body.classList.remove("hidden");
+    renderPaperAll();
+  }
+
+  // 模拟盘事件
+  $("paper-account-select").addEventListener("change", (e) => {
+    paperUI.store.activeAccount = e.target.value;
+    paperSync();
+    paperSave();
+    renderPaperAll();
+    paperShowNotice("", "");
+  });
+  $("paper-new-account").addEventListener("click", () => {
+    if (!paperUI.store) return;
+    const n = Object.keys(paperUI.store.accounts).length + 1;
+    const cfg = paperUI.market.config;
+    const name = (window.prompt(`新建模拟账户名称（初始资金按配置 ${moneyFmt(cfg.initial_capital)}）`, `模拟账户${n}`) || "").trim();
+    if (!name) return;
+    if (paperUI.store.accounts[name]) {
+      paperShowNotice("error", "账户名已存在，请换一个名称。");
+      return;
+    }
+    paperUI.store.accounts[name] = window.PaperEngine.createAccount(name, paperUI.market, cfg);
+    paperUI.store.activeAccount = name;
+    paperSave();
+    renderPaperAll();
+    paperShowNotice("ok", `已新建模拟账户「${name}」，初始资金 ${moneyFmt(cfg.initial_capital)}（仅保存在本浏览器）。`);
+  });
+  $("paper-reset-account").addEventListener("click", () => {
+    const acc = paperAcct();
+    if (!acc) return;
+    const cfg = paperUI.market.config;
+    if (!window.confirm(`确认重置「${acc.name}」？将清空该账户持仓、委托、成交与净值曲线，恢复初始资金 ${moneyFmt(cfg.initial_capital)}。此操作不可撤销（可先导出备份）。`)) return;
+    const name = paperUI.store.activeAccount;
+    paperUI.store.accounts[name] = window.PaperEngine.createAccount(name, paperUI.market, cfg);
+    paperSave();
+    renderPaperAll();
+    paperShowNotice("ok", `已重置模拟账户「${name}」。`);
+  });
+  $("paper-export").addEventListener("click", () => {
+    if (!paperUI.store) return;
+    const payload = {
+      app: "quantlab", type: "paper-state", version: window.PaperEngine.VERSION,
+      exported_at: new Date().toISOString(), state: paperUI.store,
+    };
+    try {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      a.href = url;
+      a.download = `quantlab-paper-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      paperShowNotice("ok", "模拟账户已导出为 JSON 备份（仅保存在你的设备）。");
+    } catch (err) {
+      paperShowNotice("error", "导出失败：" + (err && err.message ? err.message : "浏览器不支持"));
+    }
+  });
+  $("paper-import-btn").addEventListener("click", () => $("paper-import-file").click());
+  $("paper-import-file").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ""));
+        const st = parsed && parsed.state ? parsed.state : parsed;
+        if (!st || typeof st !== "object" || !st.accounts || typeof st.accounts !== "object" || !Object.keys(st.accounts).length) {
+          throw new Error("缺少 accounts 字段");
+        }
+        if (!window.confirm("导入将覆盖当前浏览器中的全部模拟账户（不会上传服务器），继续？")) return;
+        paperUI.store = st;
+        if (!paperUI.store.activeAccount || !paperUI.store.accounts[paperUI.store.activeAccount]) {
+          paperUI.store.activeAccount = Object.keys(paperUI.store.accounts)[0];
+        }
+        paperSave();
+        renderPaperAll();
+        paperShowNotice("ok", "已导入模拟账户备份。");
+      } catch (err) {
+        paperShowNotice("error", "导入失败：文件不是有效的模拟盘备份 JSON（" + (err && err.message ? err.message : "解析错误") + "）");
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  });
+  $("paper-side-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-paper-side]");
+    if (!btn) return;
+    paperUI.form.side = btn.dataset.paperSide === "sell" ? "sell" : "buy";
+    renderPaperFormControls();
+    renderPaperEstimate();
+    paperShowNotice("", "");
+  });
+  $("paper-stock-select").addEventListener("change", (e) => {
+    paperUI.form.code = e.target.value;
+    if (paperUI.form.orderType === "limit") {
+      const q = window.PaperEngine.quoteOf(paperUI.market, paperUI.form.code);
+      if (q) paperUI.form.price = String(q.price);
+    }
+    renderPaperQuote();
+    renderPaperFormControls();
+    renderPaperEstimate();
+    paperShowNotice("", "");
+  });
+  $("paper-type-select").addEventListener("change", (e) => {
+    paperUI.form.orderType = e.target.value === "limit" ? "limit" : "market";
+    if (paperUI.form.orderType === "limit" && !(Number(paperUI.form.price) > 0)) {
+      const q = window.PaperEngine.quoteOf(paperUI.market, paperUI.form.code);
+      if (q) paperUI.form.price = String(q.price);
+    }
+    renderPaperFormControls();
+    renderPaperEstimate();
+    paperShowNotice("", "");
+  });
+  $("paper-price-input").addEventListener("input", (e) => {
+    paperUI.form.price = e.target.value;
+    renderPaperFormControls();
+    renderPaperEstimate();
+  });
+  $("paper-qty-input").addEventListener("input", (e) => {
+    paperUI.form.qty = e.target.value;
+    renderPaperEstimate();
+  });
+  $("paper-quick-qty").addEventListener("click", (e) => {
+    const btn = e.target.closest(".paper-quick-btn");
+    if (!btn || btn.disabled) return;
+    paperUI.form.qty = String(btn.dataset.qty || "");
+    $("paper-qty-input").value = paperUI.form.qty;
+    renderPaperEstimate();
+  });
+  $("paper-submit").addEventListener("click", () => {
+    const m = paperUI.market;
+    const acc = paperAcct();
+    const f = paperUI.form;
+    const res = window.PaperEngine.placeOrder(acc, m, m.config, {
+      code: f.code, side: f.side, orderType: f.orderType,
+      price: f.orderType === "limit" ? Number(f.price) : null,
+      qty: Number(f.qty),
+    });
+    if (!res.ok) {
+      paperShowNotice("error", res.error || "委托失败");
+      return;
+    }
+    let msg = res.message || "委托已提交";
+    if (res.trade) {
+      msg += `：${res.trade.name}（${res.trade.code}）${res.trade.side === "buy" ? "买入" : "卖出"} ${Number(res.trade.qty).toLocaleString("zh-CN")} 股 @ ${moneyFmt(res.trade.price)}，费用 ${moneyFmt(res.trade.fee)}，现金变动 ${moneySignedFmt(res.trade.cash_change)}` +
+        (res.trade.realized_pnl == null ? "" : `，已实现盈亏 ${moneySignedFmt(res.trade.realized_pnl)}`);
+    } else if (res.order) {
+      msg += `：${res.order.name}（${res.order.code}）${res.order.side === "buy" ? "买入" : "卖出"} ${Number(res.order.qty).toLocaleString("zh-CN")} 股 @ 限价 ${moneyFmt(res.order.price)}，已冻结 ${res.order.side === "buy" ? moneyFmt(res.order.frozen_amount) : Number(res.order.qty).toLocaleString("zh-CN") + " 股"}`;
+    }
+    f.qty = "";
+    paperSave();
+    renderPaperAll();
+    paperShowNotice("ok", msg);
+  });
+  $("paper-positions-table").addEventListener("click", (e) => {
+    const btn = e.target.closest(".paper-pos-btn");
+    if (!btn || btn.disabled) return;
+    const code = btn.dataset.code;
+    const side = btn.dataset.side === "sell" ? "sell" : "buy";
+    const acc = paperAcct();
+    paperUI.form.code = code;
+    paperUI.form.side = side;
+    paperUI.form.orderType = "market";
+    paperUI.form.price = "";
+    if (side === "sell") {
+      const maxSell = window.PaperEngine.maxSellQty(acc, code, "market");
+      paperUI.form.qty = String(Math.max(100, maxSell));
+    } else {
+      paperUI.form.qty = "100";
+    }
+    $("paper-stock-select").value = code;
+    renderPaperQuote();
+    renderPaperFormControls();
+    renderPaperEstimate();
+    paperShowNotice("", "");
+    $("paper-order-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("paper-orders-table").addEventListener("click", (e) => {
+    const btn = e.target.closest(".paper-cancel-btn");
+    if (!btn) return;
+    const acc = paperAcct();
+    const res = window.PaperEngine.cancelOrder(acc, Number(btn.dataset.orderId), paperUI.market, paperUI.market.config);
+    if (!res.ok) {
+      paperShowNotice("error", res.error || "撤单失败");
+      return;
+    }
+    paperSave();
+    renderPaperAll();
+    paperShowNotice("ok", `已撤单：${res.order.name}（${res.order.code}）${res.order.side === "buy" ? "买入" : "卖出"} ${Number(res.order.qty).toLocaleString("zh-CN")} 股，冻结资金/股份已释放。`);
+  });
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -1538,4 +2200,5 @@
   renderLadder();
   renderBacktest();
   renderSignals();
+  renderPaper();
 })();

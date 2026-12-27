@@ -1,0 +1,21 @@
+{
+  "_comment": "离线模拟盘配置（paper-v1）。账户与委托保存在浏览器 localStorage，不上传服务器、不接券商、不接实盘。市价单按最新交易日收盘价模拟成交（含滑点）；限价单挂到下一交易日，按次日开盘/最高/最低价撮合，当日有效。费用与回测默认口径一致。",
+  "version": "paper-v1",
+  "updated_at": "2026-12-27",
+  "initial_capital": 50000,
+  "lot_size": 100,
+  "commission_rate": 0.00025,
+  "min_commission": 5.0,
+  "stamp_duty": 0.0005,
+  "transfer_fee": 0.00001,
+  "slippage": 0.001,
+  "max_single_position_pct": 0.40,
+  "max_lot_pct_of_asset": 0.40,
+  "limit_pct": {
+    "main": 0.10,
+    "chinext": 0.20,
+    "etf": 0.10
+  },
+  "limit_eps": 0.003,
+  "kline_bars": 140
+}

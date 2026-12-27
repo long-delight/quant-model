@@ -16,7 +16,7 @@
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="brand-text">
         <h1>大A个人量化工作台</h1>
-        <p>多因子 · 复盘 · 回测 · 因子复核 · K线买卖点 · 离线优先</p>
+        <p>多因子 · 复盘 · 回测 · 因子复核 · K线买卖点 · 模拟盘 · 离线优先</p>
       </div>
     </div>
     <div class="top-status" id="top-status" aria-live="polite"></div>
@@ -385,18 +385,105 @@
       </div>
     </section>
 
-    <!-- 06 当日研判模拟 -->
-    <section class="panel" id="tab-6" role="tabpanel" aria-label="当日研判模拟">
+    <!-- 06 离线模拟盘 -->
+    <section class="panel" id="tab-6" role="tabpanel" aria-label="离线模拟盘">
       <div class="section-head">
         <div>
-          <h2>当日研判模拟</h2>
-          <p class="muted">模拟盘后置 · 离线模拟、不接券商、不接实盘</p>
+          <h2>离线模拟盘（当日研判模拟）</h2>
+          <p class="muted" id="paper-subtitle">—</p>
         </div>
-        <span class="badge plan">后置</span>
+        <div class="head-chips" id="paper-head-chips"></div>
       </div>
-      <div class="card placeholder-card">
-        <h3>首版不实现</h3>
-        <p>模拟盘将按 T+1、涨跌停、停牌、佣金/印花税/过户费、整手与资金约束做离线撮合，并与回测共用成交口径。当前保留页面入口，待前序模块稳定后再开发。</p>
+      <div class="notice hidden" id="paper-unavailable"></div>
+      <div id="paper-body" class="hidden">
+        <div class="card paper-account-bar">
+          <div class="paper-account-left">
+            <label class="paper-inline-label">模拟账户
+              <select id="paper-account-select" aria-label="模拟账户"></select>
+            </label>
+            <button class="btn ghost" type="button" id="paper-new-account">新建账户</button>
+            <button class="btn ghost" type="button" id="paper-reset-account">重置当前账户</button>
+          </div>
+          <div class="paper-account-right">
+            <button class="btn ghost" type="button" id="paper-export">导出备份</button>
+            <button class="btn ghost" type="button" id="paper-import-btn">导入备份</button>
+            <input type="file" id="paper-import-file" accept=".json,application/json" class="hidden" />
+          </div>
+        </div>
+        <div class="summary-grid" id="paper-summary"></div>
+        <div class="paper-main-grid">
+          <div class="card" id="paper-order-card">
+            <h3>模拟下单</h3>
+            <p class="muted small">市价单按最新交易日收盘价模拟成交（含滑点）；限价单在下一交易日有效（按次日开盘/最高/最低撮合，未触及失效）。仅离线演练，不接券商、不接实盘。</p>
+            <div class="paper-form">
+              <div class="paper-row">
+                <span class="paper-field-label">方向</span>
+                <div class="seg" id="paper-side-toggle" role="group" aria-label="买卖方向">
+                  <button class="seg-btn active" type="button" data-paper-side="buy">买入</button>
+                  <button class="seg-btn" type="button" data-paper-side="sell">卖出</button>
+                </div>
+              </div>
+              <div class="paper-field">
+                <label for="paper-stock-select">标的（模拟池）</label>
+                <select id="paper-stock-select"></select>
+              </div>
+              <div class="paper-field">
+                <label for="paper-type-select">委托类型</label>
+                <select id="paper-type-select">
+                  <option value="market">市价单（最新收盘价模拟）</option>
+                  <option value="limit">限价单（次一交易日有效）</option>
+                </select>
+              </div>
+              <div class="paper-field hidden" id="paper-price-wrap">
+                <label for="paper-price-input">限价（元）</label>
+                <input id="paper-price-input" type="number" min="0.001" step="0.001" inputmode="decimal" />
+              </div>
+              <div class="paper-field">
+                <label for="paper-qty-input">数量（股，100 股整数倍）</label>
+                <input id="paper-qty-input" type="number" min="100" step="100" inputmode="numeric" />
+              </div>
+              <div class="paper-quick" id="paper-quick-qty"></div>
+              <div class="paper-estimate" id="paper-estimate"></div>
+              <button class="btn paper-submit" id="paper-submit" type="button">提交模拟委托</button>
+              <div class="notice hidden" id="paper-order-msg"></div>
+            </div>
+          </div>
+          <div class="card" id="paper-quote-card">
+            <h3>标的速览</h3>
+            <div id="paper-quote"></div>
+            <div class="paper-rules" id="paper-rules"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="bt-toolbar">
+            <div>
+              <h3>当前持仓</h3>
+              <p class="muted small" id="paper-positions-note">—</p>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="data-table paper-table" id="paper-positions-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>账户净值曲线（模拟）</h3>
+          <p class="muted small" id="paper-curve-note">—</p>
+          <div class="sig-kline-box"><svg id="paper-curve-svg" viewBox="0 0 900 250" role="img" aria-label="模拟账户净值曲线"></svg></div>
+          <div class="bt-legend">
+            <span><i class="lg-line strategy"></i>模拟账户净值</span>
+            <span><i class="lg-line bench"></i>沪深300（同起点归一）</span>
+            <span class="muted">初始资金归一为 1；数据更新后自动追加新交易日</span>
+          </div>
+        </div>
+        <div class="card">
+          <h3>委托记录</h3>
+          <p class="muted small" id="paper-orders-note">—</p>
+          <div class="table-wrap"><table class="data-table paper-table" id="paper-orders-table"></table></div>
+        </div>
+        <div class="card">
+          <h3>成交与交易日志</h3>
+          <p class="muted small" id="paper-trades-note">—</p>
+          <div class="table-wrap"><table class="data-table paper-table" id="paper-trades-table"></table></div>
+        </div>
+        <div class="notes" id="paper-notes"></div>
       </div>
     </section>
 
@@ -443,6 +530,7 @@
   </div>
 
   <script src="data/bundle.js"></script>
+  <script src="assets/paper.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

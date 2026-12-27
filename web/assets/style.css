@@ -772,3 +772,78 @@ rect.sig-candle-down { fill: var(--down); stroke: none; opacity: 0.88; }
   #sig-own-table, #sig-recent-table { min-width: 560px; }
   #sig-tier-table, #sig-ind-table, #sig-def-table { min-width: 760px; }
 }
+
+/* ============ Tab06 离线模拟盘 ============ */
+.paper-account-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; }
+.paper-account-left, .paper-account-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.paper-inline-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.paper-inline-label select { min-width: 170px; }
+.paper-main-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; margin-bottom: 12px; }
+.paper-main-grid .card { margin-bottom: 0; }
+.paper-form { display: flex; flex-direction: column; gap: 9px; margin-top: 8px; }
+.paper-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.paper-field-label { font-size: 12px; color: var(--muted); }
+.paper-field { display: flex; flex-direction: column; gap: 4px; }
+.paper-field label { font-size: 12px; color: var(--muted); }
+.paper-field input, .paper-field select {
+  width: 100%; background: rgba(13, 20, 31, 0.92); color: var(--text);
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 12.5px; outline: none;
+}
+.paper-field input:focus, .paper-field select:focus { border-color: rgba(69, 224, 196, 0.45); }
+.paper-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.paper-quick-btn { padding: 5px 9px; font-size: 11.5px; }
+.paper-estimate { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: rgba(11, 18, 28, 0.65); font-size: 12px; color: var(--muted); }
+.paper-est-box b { color: var(--text-2); font-weight: 500; }
+.paper-est-box.bad b { color: #ffc2c8; }
+.paper-est-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 12px; }
+.paper-est-grid span { display: block; color: var(--faint); font-size: 11px; margin-bottom: 2px; }
+.paper-est-grid b { font-family: var(--mono); font-size: 13px; color: var(--text); }
+.paper-est-note { margin-top: 7px; color: var(--faint); font-size: 11.5px; line-height: 1.6; }
+.paper-submit {
+  align-self: flex-start; border-color: rgba(69, 224, 196, 0.45);
+  background: linear-gradient(180deg, rgba(69, 224, 196, 0.18), rgba(77, 141, 255, 0.12));
+  color: var(--text); padding: 9px 16px; font-size: 13px;
+}
+.paper-submit:hover { border-color: var(--accent); }
+.notice.ok { border-color: rgba(69, 224, 196, 0.35); color: #c9fff4; background: rgba(69, 224, 196, 0.08); }
+.paper-quote-head { font-size: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.paper-quote-head b { font-size: 16px; }
+.paper-quote-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin: 8px 0 10px; }
+.paper-big-price { font-family: var(--mono); font-size: 26px; font-weight: 600; }
+.paper-quote-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; font-size: 12px; }
+.paper-quote-grid div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed rgba(126, 160, 203, 0.12); padding-bottom: 4px; }
+.paper-quote-grid span { color: var(--faint); }
+.paper-quote-grid b { color: var(--text-2); font-weight: 500; font-family: var(--mono); text-align: right; }
+.paper-rules { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 9px; display: flex; flex-direction: column; gap: 5px; }
+.paper-rule { display: flex; gap: 8px; font-size: 11.5px; line-height: 1.5; color: var(--faint); }
+.paper-rule span { flex: 0 0 52px; color: var(--muted); }
+.paper-rule b { font-weight: 400; color: var(--text-2); }
+.paper-table { min-width: 900px; }
+#paper-positions-table { min-width: 980px; }
+#paper-orders-table { min-width: 1040px; }
+#paper-trades-table { min-width: 1020px; }
+.paper-table .stock-cell { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.paper-table .nm { font-weight: 600; color: var(--text); }
+.paper-table .cd { font-family: var(--mono); color: var(--faint); font-size: 11px; margin-left: 5px; }
+.paper-actions { white-space: nowrap; }
+.paper-mini-btn { padding: 3px 8px; font-size: 11px; border-radius: 7px; margin-right: 4px; }
+.paper-mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.paper-status { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.paper-status.st-pending { color: var(--warn); border-color: rgba(255, 180, 84, 0.35); background: rgba(255, 180, 84, 0.08); }
+.paper-status.st-filled { color: var(--accent); border-color: rgba(69, 224, 196, 0.35); background: var(--accent-soft); }
+.paper-status.st-rejected { color: #ffc2c8; border-color: rgba(255, 107, 122, 0.4); background: rgba(255, 107, 122, 0.1); }
+.paper-status.st-expired, .paper-status.st-cancelled { color: var(--muted); background: rgba(126, 160, 203, 0.08); }
+.paper-reason { white-space: normal; min-width: 180px; max-width: 320px; font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
+#paper-curve-svg { display: block; width: 100%; height: auto; min-height: 190px; }
+@media (max-width: 900px) {
+  .paper-main-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .paper-account-bar { padding: 10px 12px; }
+  .paper-account-left, .paper-account-right { width: 100%; }
+  .paper-main-grid { gap: 10px; }
+  .paper-quote-grid { grid-template-columns: 1fr; }
+  #paper-positions-table { min-width: 760px; }
+  #paper-orders-table, #paper-trades-table { min-width: 820px; }
+  #paper-curve-svg { min-height: 170px; }
+}

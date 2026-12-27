@@ -11,6 +11,8 @@ CONFIG_DIR = ROOT / "config"
 WEIGHTS_PATH = CONFIG_DIR / "factor_weights.json"
 V2_WEIGHTS_PATH = CONFIG_DIR / "factor_weights_v2.json"
 SIGNAL_WEIGHTS_PATH = CONFIG_DIR / "signal_weights.json"
+PAPER_CONFIG_PATH = CONFIG_DIR / "paper_config.json"
+PAPER_UNIVERSE_PATH = CONFIG_DIR / "paper_universe.json"
 WEB_DIR = ROOT / "web"
 WEB_DATA_DIR = WEB_DIR / "data"
 

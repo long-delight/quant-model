@@ -175,6 +175,20 @@ def cmd_signals(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_paper_universe(args: argparse.Namespace) -> int:
+    from .paper import generate_universe
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        info = generate_universe(conn, from_signals=not getattr(args, "ranking", False))
+        _p(f"模拟标的池已写入 {info['path']}：{info['count']} 只（来源：{info['source']}）")
+        _p("接着运行：python -m quantlab build-web 重新生成页面数据")
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_build_web(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -262,6 +276,14 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("v2因子定义: 尚未验证，请运行：python -m quantlab factor-v2")
+        from .paper import load_paper_config, load_paper_universe
+
+        pcfg = load_paper_config(); puni = load_paper_universe()
+        _p(
+            f"模拟盘: 标的池 {puni.get('count', 0)} 只（{puni.get('source') or '配置'}），"
+            f"初始资金 ¥{float(pcfg.get('initial_capital', 50000)):,.0f}，"
+            f"市价单按最新收盘模拟/限价单次日撮合，账户状态保存在浏览器本地"
+        )
         sig_raw = store.get_meta(conn, "signal_summary")
         if sig_raw:
             ss = json.loads(sig_raw)
@@ -352,6 +374,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("signals", help="运行个股 K 线与多指标加权买卖点扫描（含历史胜率）")
     p.set_defaults(func=cmd_signals)
+
+    p = sub.add_parser("paper-universe", help="生成/重置离线模拟盘标的池配置（默认取信号观察池）")
+    p.add_argument("--ranking", action="store_true", help="改为按最新打分前列生成（主板50/创业板15/ETF10）")
+    p.set_defaults(func=cmd_paper_universe)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)
