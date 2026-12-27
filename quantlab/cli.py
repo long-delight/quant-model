@@ -162,6 +162,19 @@ def cmd_factor_v2(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_signals(args: argparse.Namespace) -> int:
+    from .signals import run_signals, signal_summary
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        report = run_signals(conn, progress=_p)
+    finally:
+        conn.close()
+    _p(json.dumps(signal_summary(report), ensure_ascii=False))
+    return 0
+
+
 def cmd_build_web(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -186,6 +199,8 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         cmd_backtest(args)
         if not getattr(args, "skip_v2", False):
             cmd_factor_v2(args)
+    if not getattr(args, "skip_signals", False):
+        cmd_signals(args)
     if not args.skip_web:
         cmd_build_web(args)
     return 0
@@ -247,6 +262,17 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("v2因子定义: 尚未验证，请运行：python -m quantlab factor-v2")
+        sig_raw = store.get_meta(conn, "signal_summary")
+        if sig_raw:
+            ss = json.loads(sig_raw)
+            _p(
+                f"买卖点: 交易日 {ss.get('trade_date')}，扫描 {ss.get('scanned_stocks')} 只，"
+                f"观察池 {ss.get('watchlist_count')} 只，最新信号分布 {ss.get('label_counts')}，"
+                f"买点5日历史命中率 {float(ss.get('buy_5d_hit') or 0)*100:.1f}%（后段 "
+                f"{float(ss.get('buy_oos_5d_hit') or 0)*100:.1f}%），更新 {ss.get('generated_at')}"
+            )
+        else:
+            _p("买卖点: 尚未运行，请运行：python -m quantlab signals")
     finally:
         conn.close()
     weights = load_weights()
@@ -296,6 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-score", action="store_true", help="跳过打分")
             p.add_argument("--skip-backtest", action="store_true", help="跳过滚动回测（保留上一份回测报告）")
             p.add_argument("--skip-v2", action="store_true", help="跳过 v2 因子定义验证（保留上一份 v2 对照）")
+            p.add_argument("--skip-signals", action="store_true", help="跳过个股 K 线与买卖点扫描（保留上一份结果）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -322,6 +349,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("factor-v2", help="运行因子定义 v2 的独立验证（不覆盖 v1 基线）")
     p.set_defaults(func=cmd_factor_v2)
+
+    p = sub.add_parser("signals", help="运行个股 K 线与多指标加权买卖点扫描（含历史胜率）")
+    p.set_defaults(func=cmd_signals)
 
     p = sub.add_parser("build-web", help="仅生成静态站点数据 bundle.js")
     p.set_defaults(func=cmd_build_web)

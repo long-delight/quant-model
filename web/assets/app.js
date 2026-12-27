@@ -56,6 +56,7 @@
   const review = DATA.review || {};
   const backtest = DATA.backtest || { available: false, reason: "尚未运行回测" };
   const factorV2 = DATA.factor_v2 || { available: false, reason: "尚未运行 v2 因子定义验证" };
+  const signalsData = DATA.signals || { available: false, reason: "尚未运行个股 K 线与买卖点扫描" };
   const flagLabels = Object.assign({}, FLAG_FALLBACK, meta.flag_labels || {});
   const factorMeta = {};
   (factorsData.implemented || []).forEach((f) => { factorMeta[f.key] = f; });
@@ -78,6 +79,11 @@
   tabButtons.forEach((btn) => btn.addEventListener("click", () => activateTab(btn.dataset.tab, true)));
   if (location.hash && /^#tab-\d$/.test(location.hash)) {
     activateTab(location.hash.slice(1), false);
+    // 浏览器对 #tab-x 的默认锚点滚动会把页头滚出视口；加载完成后回到顶部
+    const resetTop = () => window.scrollTo(0, 0);
+    resetTop();
+    setTimeout(resetTop, 200);
+    window.addEventListener("load", () => { resetTop(); setTimeout(resetTop, 200); }, { once: true });
   }
 
   // ================= 顶栏 / 页脚 =================
@@ -99,7 +105,7 @@
     const srcText = Object.values(sources).join("；") || "—";
     $("footer").innerHTML =
       `<b>免责声明：</b>${esc(meta.disclaimer || "仅用于个人研究，不构成投资建议。")}<br/>` +
-      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）。龙虎榜、融资、财务等因子尚未接入；模拟盘/实时监控/AI 为后续阶段。<br/>` +
+      `<b>数据与口径：</b>${esc(srcText)}。数据为前复权日线；涨停/连板为阈值估算；概念板块来自同花顺（东财降级）；回测为样本外评估、含交易成本与A股成交约束（详见「04 滚动回测」）；个股K线买卖点为日线规则信号（signal-v1，16 指标加权，历史胜率相对沪深300、含成本调整口径，详见「03 个股K线」）。龙虎榜、融资、财务等因子尚未接入；模拟盘/实时监控/AI 为后续阶段。<br/>` +
       `<b>版本：</b>v${esc(meta.version || "0.1.0")} · 页面数据生成于 ${esc(meta.generated_at || "—")} · ` +
       `本页面仅读取本地 <code>web/data/bundle.js</code>，不上传任何数据。`;
   }
@@ -321,10 +327,20 @@
         </table></div>
         <div class="modal-tip">标准分为同池截面百分位（0~100），方向已统一为“越高越好”；贡献分 = 标准分 × 权重。首版按等权起步；标注“暂定口径”的因子待拿到原始定义后校准。综合分仅为规则打分，不代表未来收益，不构成买卖建议。</div>`;
     }
+    if (signalsData && signalsData.available) {
+      body += `<div class="modal-actions"><button class="btn" type="button" id="open-kline-btn" data-code="${esc(code)}">查看个股 K 线 &amp; 买卖点 →</button></div>`;
+    }
     $("modal-body").innerHTML = body;
     $("modal-backdrop").classList.remove("hidden");
     document.body.style.overflow = "hidden";
   }
+  $("modal-body").addEventListener("click", (e) => {
+    const btn = e.target.closest("#open-kline-btn");
+    if (!btn) return;
+    const code = btn.dataset.code;
+    closeModal();
+    openStockKline(code);
+  });
 
   function closeModal() {
     $("modal-backdrop").classList.add("hidden");
@@ -1137,6 +1153,381 @@
     renderBtSelection();
   });
 
+  // ================= Tab 03 个股K线 & 买卖点 =================
+  const SIG_LABEL = { 2: "强买", 1: "买", 0: "观望", "-1": "卖", "-2": "强卖" };
+  const sigState = { code: null, range: 100, period: "full", search: "" };
+
+  const sigPct = (v) => (v == null || Number.isNaN(Number(v)) ? "—" : (Number(v) * 100).toFixed(1) + "%");
+  const sigExPct = (v) => {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    return (n > 0 ? "+" : "") + n.toFixed(2) + "%";
+  };
+  const sigLabClass = (lab) => (Number(lab) > 0 ? "sig-buy" : Number(lab) < 0 ? "sig-sell" : "sig-watch");
+  const sigLabTag = (lab) => `<span class="sig-badge ${sigLabClass(lab)}">${esc(SIG_LABEL[String(lab)] || "观望")}</span>`;
+  const sigPoolTag = (p) => `<span class="tag ${p === "etf" ? "etf" : p === "chinext" ? "chinext" : "main"}">${esc(POOL_LABEL[p] || p)}</span>`;
+
+  function sigStocks() {
+    const map = signalsData.stocks || {};
+    return (signalsData.watchlist || []).map((c) => map[c]).filter(Boolean);
+  }
+  function sigFilteredStocks() {
+    const q = (sigState.search || "").trim().toLowerCase();
+    let arr = sigStocks();
+    if (q) arr = arr.filter((d) => String(d.c).toLowerCase().includes(q) || String(d.n).toLowerCase().includes(q));
+    return arr;
+  }
+  function sigPeriodStats(obj, h) {
+    return ((obj || {})[sigState.period] || {})[String(h)] || {};
+  }
+
+  function sigPopulateSelect() {
+    const sel = $("sig-stock-select");
+    if (!sel) return;
+    const arr = sigFilteredStocks();
+    sel.innerHTML = arr.map((d) =>
+      `<option value="${esc(d.c)}">${esc(d.n)}（${esc(d.c)}） · ${esc(SIG_LABEL[String(d.lab)] || "观望")} · 净分 ${fmtSignedNum(d.net, 1)}</option>`
+    ).join("");
+    sel.value = sigState.code && arr.some((d) => d.c === sigState.code) ? sigState.code : (arr[0] ? arr[0].c : "");
+  }
+
+  function sigKlineSvg(d) {
+    const dates = signalsData.dates || [];
+    const allBars = d.bars || [];
+    const bars = allBars.slice(-sigState.range);
+    if (bars.length < 2) return '<text x="450" y="215" text-anchor="middle" class="sig-axis-text">K线数据不足</text>';
+    const W = 900, H = 430, padL = 54, padR = 12, padT = 12, priceB = 300, volT = 322, volB = 386;
+    let lo = Infinity, hi = -Infinity;
+    bars.forEach((b) => {
+      lo = Math.min(lo, b[3]);
+      hi = Math.max(hi, b[2]);
+      [b[6], b[7], b[8], b[9]].forEach((m) => {
+        if (m != null && Number.isFinite(Number(m))) { lo = Math.min(lo, Number(m)); hi = Math.max(hi, Number(m)); }
+      });
+    });
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
+    const pad = Math.max((hi - lo) * 0.06, Math.max(Math.abs(hi), 1) * 0.01);
+    lo -= pad; hi += pad;
+    const n = bars.length;
+    const step = (W - padL - padR) / n;
+    const xAt = (i) => padL + (i + 0.5) * step;
+    const yAt = (v) => padT + (hi - Number(v)) / (hi - lo) * (priceB - padT);
+    let out = "";
+    for (let g = 0; g <= 4; g += 1) {
+      const val = hi - (hi - lo) * g / 4;
+      const y = yAt(val);
+      out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="sig-grid-line"/>`;
+      out += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="sig-axis-text">${val.toFixed(val >= 100 ? 1 : 2)}</text>`;
+    }
+    const maxV = Math.max(...bars.map((b) => Number(b[5]) || 0), 1e-9);
+    const bodyW = Math.max(1.4, Math.min(8, step * 0.62));
+    bars.forEach((b, i) => {
+      const o = b[1], h = b[2], l = b[3], c = b[4], v = b[5];
+      const up = c >= o;
+      const x = xAt(i);
+      const cls = up ? "sig-candle-up" : "sig-candle-down";
+      const yH = yAt(h), yL = yAt(l), yO = yAt(o), yC = yAt(c);
+      out += `<line x1="${x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yL.toFixed(1)}" class="sig-wick ${cls}"/>`;
+      const top = Math.min(yO, yC), bh = Math.max(1, Math.abs(yC - yO));
+      out += `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" class="${cls}"/>`;
+      const vh = (Number(v) || 0) / maxV * (volB - volT);
+      out += `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${(volB - vh).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${Math.max(0.5, vh).toFixed(1)}" class="sig-vol ${up ? "up" : "down"}"/>`;
+    });
+    const maDefs = [[6, "sig-ma5"], [7, "sig-ma10"], [8, "sig-ma20"], [9, "sig-ma60"]];
+    maDefs.forEach(([idx, cls]) => {
+      let seg = "";
+      const segs = [];
+      bars.forEach((b, i) => {
+        const val = b[idx];
+        if (val == null || !Number.isFinite(Number(val))) { if (seg) { segs.push(seg); seg = ""; } return; }
+        seg += `${seg ? "L" : "M"}${xAt(i).toFixed(1)},${yAt(val).toFixed(1)}`;
+      });
+      if (seg) segs.push(seg);
+      if (segs.length) out += `<path d="${segs.join(" ")}" class="${cls}"/>`;
+    });
+    const th = ((signalsData.config || {}).thresholds) || { strong_buy: 20, buy: 10, sell: -10, strong_sell: -20 };
+    const labOf = (b) => {
+      if (b[10] == null || b[11] == null) return 0;
+      const net = Number(b[10]) - Number(b[11]);
+      if (net >= th.strong_buy) return 2;
+      if (net >= th.buy) return 1;
+      if (net <= th.strong_sell) return -2;
+      if (net <= th.sell) return -1;
+      return 0;
+    };
+    let prevLab = labOf(bars[0]);
+    for (let i = 1; i < n; i += 1) {
+      const lab = labOf(bars[i]);
+      const x = xAt(i);
+      if (lab >= 1 && prevLab <= 0) {
+        const y = yAt(bars[i][3]) + 4;
+        out += `<polygon points="${(x - 4).toFixed(1)},${(y + 7).toFixed(1)} ${(x + 4).toFixed(1)},${(y + 7).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" class="sig-mark-buy"/>`;
+        out += `<text x="${x.toFixed(1)}" y="${(y + 18).toFixed(1)}" text-anchor="middle" class="sig-mark-text buy">B</text>`;
+      } else if (lab <= -1 && prevLab >= 0) {
+        const y = yAt(bars[i][2]) - 4;
+        out += `<polygon points="${(x - 4).toFixed(1)},${(y - 7).toFixed(1)} ${(x + 4).toFixed(1)},${(y - 7).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" class="sig-mark-sell"/>`;
+        out += `<text x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}" text-anchor="middle" class="sig-mark-text sell">S</text>`;
+      }
+      prevLab = lab;
+    }
+    const ticks = n <= 30 ? [0, n - 1] : [0, Math.floor((n - 1) / 4), Math.floor((n - 1) / 2), Math.floor(3 * (n - 1) / 4), n - 1];
+    ticks.forEach((i, k) => {
+      const dstr = dates[bars[i][0]];
+      if (!dstr) return;
+      const anchor = k === 0 ? "start" : k === ticks.length - 1 ? "end" : "middle";
+      out += `<text x="${xAt(i).toFixed(1)}" y="${H - 16}" text-anchor="${anchor}" class="sig-axis-text">${esc(dstr)}</text>`;
+    });
+    out += `<text x="${padL}" y="${volT - 7}" class="sig-axis-text">成交量(万股)</text>`;
+    return out;
+  }
+
+  function sigOwnRow(label, h, s) {
+    const isSell = label === "卖点";
+    const tag = `<span class="sig-badge ${isSell ? "sig-sell" : "sig-buy"}">${label}</span>`;
+    if (!s || !s.n) {
+      return `<tr><td>${tag}</td><td class="num">${h}日</td><td class="num">0</td><td colspan="4" class="muted">样本不足</td></tr>`;
+    }
+    return `<tr>
+      <td>${tag}</td><td class="num">${h}日</td><td class="num">${Number(s.n).toLocaleString("zh-CN")}</td>
+      <td class="num">${sigPct(s.hit_rate)}</td>
+      <td class="num muted">${sigPct(s.ci_low)} ~ ${sigPct(s.ci_high)}</td>
+      <td class="num ${Number(s.mean_excess) > 0 ? "up" : Number(s.mean_excess) < 0 ? "down" : ""}">${sigExPct(s.mean_excess)}</td>
+      <td class="num">${sigPct(s.cost_adj_hit_rate)}</td>
+    </tr>`;
+  }
+
+  function renderSigStock() {
+    const f = sigFilteredStocks();
+    const map = signalsData.stocks || {};
+    let d = sigState.code ? map[sigState.code] : null;
+    if (d && !f.some((x) => x.c === d.c)) d = null;
+    if (!d && f.length) { d = f[0]; sigState.code = d.c; }
+    const sel = $("sig-stock-select");
+    if (sel) sel.value = d ? d.c : "";
+    if (!d) {
+      $("sig-stock-note").textContent = "—";
+      $("sig-stock-head").innerHTML = `<div class="notice">未找到匹配的标的。观察池仅导出各池头部与近期多空信号股（当前共 ${sigStocks().length} 只）；其余标的可在「01 选股打分」中查看综合分。</div>`;
+      $("sig-kline").innerHTML = "";
+      $("sig-own-table").innerHTML = "";
+      $("sig-recent-table").innerHTML = "";
+      $("sig-buy-ind").innerHTML = "";
+      $("sig-sell-ind").innerHTML = "";
+      return;
+    }
+    const dates = signalsData.dates || [];
+    $("sig-stock-note").textContent =
+      `观察池 ${sigStocks().length} 只 · 数据日 ${signalsData.trade_date || "—"} · K 线窗口 ${dates[0] || "—"} ~ ${dates[dates.length - 1] || "—"} · 规则信号，非投资建议`;
+    $("sig-stock-head").innerHTML = `
+      <div class="sig-head">
+        <div class="sig-head-main">
+          <div class="sig-title">${esc(d.n)} <span class="sig-code">${esc(d.c)}</span> ${sigPoolTag(d.p)} ${sigLabTag(d.lab)}</div>
+          <div class="muted small" style="margin-top:4px">最新价 <b>${fmt(d.cl, 2)}</b> · 涨跌 <span class="${pctClass(d.pc)}">${fmtSignedPct(d.pc)}</span> · 综合分 ${fmt(d.sc, 2)}${d.rk ? `（排名 ${d.rk}）` : ""} · 成交额 ${fmt(d.am, 2)} 亿</div>
+        </div>
+        <div class="sig-score-box">
+          <div class="sig-score-item"><span class="k">买入分</span><b class="sig-buy-text">${fmt(d.bs, 1)}</b><span class="sig-mini-bar"><i style="width:${Math.max(0, Math.min(100, Number(d.bs) || 0))}%"></i></span></div>
+          <div class="sig-score-item"><span class="k">卖出分</span><b class="sig-sell-text">${fmt(d.ss, 1)}</b><span class="sig-mini-bar sell"><i style="width:${Math.max(0, Math.min(100, Number(d.ss) || 0))}%"></i></span></div>
+          <div class="sig-score-item"><span class="k">净分</span><b>${fmtSignedNum(d.net, 1)}</b></div>
+        </div>
+      </div>`;
+    $("sig-kline").innerHTML = sigKlineSvg(d);
+    const indMeta = signalsData.indicators || [];
+    const buildInd = (side) => {
+      const items = indMeta.filter((x) => x.side === side && Number(x.weight) > 0);
+      const totalW = items.reduce((a, x) => a + Number(x.weight), 0) || 1;
+      return items.map((x) => {
+        const raw = ((d.ind || {})[side] || {})[x.key];
+        const v = raw == null ? 0 : Math.max(0, Math.min(1, Number(raw)));
+        const contrib = raw == null ? null : v * Number(x.weight) / totalW * 100;
+        return `<div class="sig-ind-row" title="${esc(x.formula || "")}">
+          <div class="sig-ind-top"><span>${esc(x.label)}</span><span class="mono muted">${raw == null ? "—" : v.toFixed(2)} · 贡献 ${contrib == null ? "—" : contrib.toFixed(1)}</span></div>
+          <div class="sig-ind-bar"><span style="width:${(v * 100).toFixed(1)}%"></span></div>
+        </div>`;
+      }).join("");
+    };
+    $("sig-buy-ind").innerHTML = buildInd("buy");
+    $("sig-sell-ind").innerHTML = buildInd("sell");
+    const own = d.own || { buy: {}, sell: {} };
+    let ownRows = "";
+    [5, 10, 20].forEach((h) => { ownRows += sigOwnRow("买点", h, (own.buy || {})[String(h)]); });
+    [5, 10, 20].forEach((h) => { ownRows += sigOwnRow("卖点", h, (own.sell || {})[String(h)]); });
+    $("sig-own-table").innerHTML = `<thead><tr><th>信号</th><th class="num">周期</th><th class="num">样本</th><th class="num">命中率</th><th class="num">95% 区间</th><th class="num">平均超额</th><th class="num">成本调整后</th></tr></thead><tbody>${ownRows}</tbody>`;
+    $("sig-own-note").textContent = "该股自身上市以来全部历史；买点=进入买/强买区域首日，卖点=进入卖/强卖区域首日；相对沪深300；样本少时置信区间很宽。";
+    const recent = d.recent || [];
+    if (!recent.length) {
+      $("sig-recent-table").innerHTML = `<thead><tr><th>日期</th><th>信号</th><th class="num">买入分 / 卖出分</th><th class="num">收盘</th><th class="num">5日超额</th><th class="num">10日超额</th><th class="num">20日超额</th></tr></thead><tbody><tr><td colspan="7" class="muted">暂无历史信号</td></tr></tbody>`;
+    } else {
+      const exCell = (v) => {
+        if (v == null || Number.isNaN(Number(v))) return '<span class="muted">—</span>';
+        const n = Number(v);
+        return `<span class="${n > 0 ? "up" : n < 0 ? "down" : "flat"}">${sigExPct(n)}</span>`;
+      };
+      const rRows = recent.map((r) => `<tr>
+        <td>${esc(r.d)}</td><td>${sigLabTag(r.lab)}</td>
+        <td class="num">${fmt(r.bs, 1)} / ${fmt(r.ss, 1)}</td>
+        <td class="num">${fmt(r.cl, 2)}</td>
+        <td class="num">${exCell(r.fwd && r.fwd["5"])}</td>
+        <td class="num">${exCell(r.fwd && r.fwd["10"])}</td>
+        <td class="num">${exCell(r.fwd && r.fwd["20"])}</td>
+      </tr>`).join("");
+      $("sig-recent-table").innerHTML = `<thead><tr><th>日期</th><th>信号</th><th class="num">买入分 / 卖出分</th><th class="num">收盘</th><th class="num">5日超额</th><th class="num">10日超额</th><th class="num">20日超额</th></tr></thead><tbody>${rRows}</tbody>`;
+    }
+  }
+
+  function renderSigGlobal() {
+    const g = signalsData.global || {};
+    const cfg = signalsData.config || {};
+    const u = signalsData.universe || {};
+    const periodLabel = { full: "全样本 2017-2026", in_sample: "前段 ≤2022-12-30", out_of_sample: "后段 ≥2023-01-03" }[sigState.period] || sigState.period;
+    const rt = Number(cfg.round_trip_cost || 0.0035);
+    $("sig-global-note").textContent =
+      `扫描 ${u.scanned_stocks || "—"} 只 / ${Number(u.bars_used || 0).toLocaleString("zh-CN")} 根K线 · 当前区间：${periodLabel} · 看多命中=超额>0，看空命中=超额<0 · 成本调整=从超额扣往返 ${(rt * 100).toFixed(2)}%（ETF 免印花税 ${(rt * 100 - 0.05).toFixed(2)}%）后仍命中`;
+    const tierOrder = ["strong_buy", "buy", "sell", "strong_sell"];
+    const tierLab = { strong_buy: 2, buy: 1, sell: -1, strong_sell: -2 };
+    let rows = "";
+    tierOrder.forEach((tier) => {
+      const t = (g.tiers || {})[tier] || {};
+      [5, 10, 20].forEach((h) => {
+        const s = sigPeriodStats(t, h);
+        const ok = s && s.n;
+        rows += `<tr>
+          <td>${sigLabTag(tierLab[tier])}</td>
+          <td>${t.side === "buy" ? "看多" : "看空"}</td>
+          <td class="num">${h}日</td>
+          <td class="num">${ok ? Number(s.n).toLocaleString("zh-CN") : "0"}</td>
+          <td class="num">${ok ? sigPct(s.hit_rate) : "—"}</td>
+          <td class="num muted">${ok ? `${sigPct(s.ci_low)} ~ ${sigPct(s.ci_high)}` : "—"}</td>
+          <td class="num">${ok ? sigPct(s.abs_win_rate) : "—"}</td>
+          <td class="num ${ok && Number(s.mean_excess) > 0 ? "up" : ok && Number(s.mean_excess) < 0 ? "down" : ""}">${ok ? sigExPct(s.mean_excess) : "—"}</td>
+          <td class="num">${ok ? sigPct(s.cost_adj_hit_rate) : "—"}</td>
+        </tr>`;
+      });
+    });
+    $("sig-tier-table").innerHTML = `<thead><tr><th>信号</th><th>方向</th><th class="num">周期</th><th class="num">事件数</th><th class="num">命中率</th><th class="num">95% 区间</th><th class="num">绝对胜率</th><th class="num">平均超额</th><th class="num">成本调整后</th></tr></thead><tbody>${rows}</tbody>`;
+    let indRows = "";
+    (g.indicators || []).forEach((row) => {
+      const s5 = ((row[sigState.period] || {})["5"]) || {};
+      const s10 = ((row[sigState.period] || {})["10"]) || {};
+      const s20 = ((row[sigState.period] || {})["20"]) || {};
+      const sideTag = row.side === "buy" ? '<span class="sig-badge sig-buy">买入侧</span>' : '<span class="sig-badge sig-sell">卖出侧</span>';
+      indRows += `<tr>
+        <td>${sideTag}</td>
+        <td><span class="fw-name">${esc(row.label)}</span><span class="fw-key">${esc(row.key)}</span></td>
+        <td class="num">${fmt(row.weight, 1)}</td>
+        <td class="num">${s5.n ? Number(s5.n).toLocaleString("zh-CN") : 0}</td>
+        <td class="num">${s5.n ? sigPct(s5.hit_rate) : "—"}</td>
+        <td class="num ${s5.mean_excess > 0 ? "up" : s5.mean_excess < 0 ? "down" : ""}">${s5.n ? sigExPct(s5.mean_excess) : "—"}</td>
+        <td class="num">${s10.n ? sigPct(s10.hit_rate) : "—"}</td>
+        <td class="num">${s20.n ? sigPct(s20.hit_rate) : "—"}</td>
+        <td class="num ${s20.mean_excess > 0 ? "up" : s20.mean_excess < 0 ? "down" : ""}">${s20.n ? sigExPct(s20.mean_excess) : "—"}</td>
+      </tr>`;
+    });
+    $("sig-ind-table").innerHTML = `<thead><tr><th>侧</th><th>指标</th><th class="num">权重</th><th class="num">5日事件</th><th class="num">5日命中率</th><th class="num">5日均超额</th><th class="num">10日命中率</th><th class="num">20日命中率</th><th class="num">20日均超额</th></tr></thead><tbody>${indRows}</tbody>`;
+  }
+
+  function renderSignals() {
+    const unavail = $("sig-unavailable");
+    const body = $("sig-body");
+    if (!signalsData || !signalsData.available) {
+      body.classList.add("hidden");
+      unavail.classList.remove("hidden");
+      $("sig-subtitle").textContent = "个股 K 线与买卖点扫描尚未生成";
+      $("sig-head-chips").innerHTML = "";
+      unavail.innerHTML = `<b>个股 K 线买卖点暂不可用</b>：${esc((signalsData && signalsData.reason) || "尚未运行")}。请在项目目录运行 <code>python -m quantlab signals</code>（或 <code>refresh</code>）。`;
+      return;
+    }
+    unavail.classList.add("hidden");
+    body.classList.remove("hidden");
+    const u = signalsData.universe || {};
+    const cfg = signalsData.config || {};
+    const th = cfg.thresholds || {};
+    $("sig-subtitle").textContent =
+      `日线 K 线 + 多指标加权买卖点（${signalsData.version || "signal-v1"}）· 信号日 ${signalsData.trade_date || "—"} · 规则打分，非投资建议`;
+    $("sig-head-chips").innerHTML = [
+      `<span class="chip accent">扫描 <b>${esc(u.scanned_stocks || "—")}</b> 只</span>`,
+      `<span class="chip">阈值 <b>强买≥${esc(th.strong_buy)} / 买≥${esc(th.buy)} / 卖≤${esc(th.sell)} / 强卖≤${esc(th.strong_sell)}</b></span>`,
+      `<span class="chip">基准 <b>${esc(u.benchmark || "沪深300")}</b></span>`,
+      `<span class="chip">观察池 <b>${(signalsData.watchlist || []).length}</b> 只</span>`,
+    ].join("");
+    const tiers = (signalsData.global || {}).tiers || {};
+    const getHit = (tier, period, h) => ((((tiers[tier] || {})[period] || {})[String(h)] || {}).hit_rate);
+    const cnt = u.label_counts || {};
+    const cards = [
+      { label: "最新强买 / 买 / 卖 / 强卖", value: `${cnt["强买"] || 0} / ${cnt["买"] || 0} / ${cnt["卖"] || 0} / ${cnt["强卖"] || 0}`, note: `观望 ${cnt["观望"] || 0} 只 · 最新交易日 ${signalsData.trade_date || "—"}` },
+      { label: "强买 5日历史命中率（全样本）", value: sigPct(getHit("strong_buy", "full", 5)), note: `后段(2023起) ${sigPct(getHit("strong_buy", "out_of_sample", 5))} · 看多命中=超额>0` },
+      { label: "买点 5日历史命中率（全样本）", value: sigPct(getHit("buy", "full", 5)), note: `后段 ${sigPct(getHit("buy", "out_of_sample", 5))} · 10日 ${sigPct(getHit("buy", "full", 10))}` },
+      { label: "卖点 5日看空命中率（全样本）", value: sigPct(getHit("sell", "full", 5)), note: `后段 ${sigPct(getHit("sell", "out_of_sample", 5))} · 看空命中=超额<0` },
+      { label: "观察池 / K线窗口", value: `${(signalsData.watchlist || []).length} 只 / ${(signalsData.dates || []).length} 日`, note: `${(signalsData.dates || [])[0] || "—"} ~ ${(signalsData.dates || []).slice(-1)[0] || "—"} · 未含 5m` },
+    ];
+    $("sig-summary").innerHTML = cards.map((c) => `
+      <div class="sum-card">
+        <div class="sum-label">${esc(c.label)}</div>
+        <div class="sum-value">${esc(c.value)}</div>
+        <div class="sum-note">${esc(c.note)}</div>
+      </div>`).join("");
+    const all = sigStocks();
+    if (!sigState.code || !(signalsData.stocks || {})[sigState.code]) {
+      const sb = all.find((x) => x.lab === 2);
+      sigState.code = sb ? sb.c : (all[0] ? all[0].c : null);
+    }
+    sigPopulateSelect();
+    renderSigStock();
+    renderSigGlobal();
+    $("sig-notes").innerHTML = (signalsData.notes || []).map((n) => `<p>· ${esc(n)}</p>`).join("");
+    const defRows = (signalsData.indicators || []).map((x) => `<tr>
+      <td>${x.side === "buy" ? '<span class="sig-badge sig-buy">买入侧</span>' : '<span class="sig-badge sig-sell">卖出侧</span>'}</td>
+      <td><span class="fw-name">${esc(x.label)}</span><span class="fw-key">${esc(x.key)}</span></td>
+      <td class="num">${fmt(x.weight, 1)}</td>
+      <td style="white-space:normal;min-width:280px">${esc(x.formula || "")}</td>
+      <td style="white-space:normal;min-width:220px">${esc(x.description || "")}</td>
+    </tr>`).join("");
+    $("sig-def-table").innerHTML = `<thead><tr><th>侧</th><th>指标</th><th class="num">权重</th><th>公式 / 口径</th><th>说明</th></tr></thead><tbody>${defRows}</tbody>`;
+  }
+
+  function openStockKline(code) {
+    activateTab("tab-3", true);
+    if (!signalsData || !signalsData.available) return;
+    const map = signalsData.stocks || {};
+    if (map[code]) {
+      sigState.code = code;
+      sigState.search = "";
+      if ($("sig-search")) $("sig-search").value = "";
+      sigPopulateSelect();
+      renderSigStock();
+    } else {
+      sigState.code = null;
+      $("sig-stock-note").textContent = "该标的未在 K 线导出观察池中";
+      $("sig-stock-head").innerHTML = `<div class="notice">${esc(code)} 未在 K 线导出观察池中（当前共 ${sigStocks().length} 只：各池头部 + 近期多空信号股）。请在上方观察池选择其他标的；全部标的综合分可在「01 选股打分」查看。</div>`;
+      $("sig-kline").innerHTML = "";
+      $("sig-own-table").innerHTML = "";
+      $("sig-recent-table").innerHTML = "";
+      $("sig-buy-ind").innerHTML = "";
+      $("sig-sell-ind").innerHTML = "";
+    }
+  }
+
+  $("sig-stock-select").addEventListener("change", (e) => { sigState.code = e.target.value; renderSigStock(); });
+  $("sig-search").addEventListener("input", (e) => {
+    sigState.search = e.target.value;
+    const arr = sigFilteredStocks();
+    if (arr.length && !arr.some((d) => d.c === sigState.code)) sigState.code = arr[0].c;
+    sigPopulateSelect();
+    renderSigStock();
+  });
+  $("sig-range-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-sig-range]");
+    if (!btn) return;
+    sigState.range = Number(btn.dataset.sigRange);
+    document.querySelectorAll("#sig-range-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderSigStock();
+  });
+  $("sig-period-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-sig-period]");
+    if (!btn) return;
+    sigState.period = btn.dataset.sigPeriod;
+    document.querySelectorAll("#sig-period-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderSigGlobal();
+  });
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -1146,4 +1537,5 @@
   renderMarket();
   renderLadder();
   renderBacktest();
+  renderSignals();
 })();

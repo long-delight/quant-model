@@ -16,7 +16,7 @@
       <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="brand-text">
         <h1>大A个人量化工作台</h1>
-        <p>多因子 · 复盘 · 回测 · 因子复核 · 离线优先</p>
+        <p>多因子 · 复盘 · 回测 · 因子复核 · K线买卖点 · 离线优先</p>
       </div>
     </div>
     <div class="top-status" id="top-status" aria-live="polite"></div>
@@ -180,25 +180,97 @@
       <div class="section-head">
         <div>
           <h2>个股K线 &amp; 买卖点</h2>
-          <p class="muted">分区已预留 · 下阶段按步骤实现</p>
+          <p class="muted" id="sig-subtitle">—</p>
         </div>
-        <span class="badge plan">规划中</span>
+        <div class="head-chips" id="sig-head-chips"></div>
       </div>
-      <div class="roadmap-grid">
-        <div class="card">
-          <h3>下阶段：日线 K 线 + 买卖点多指标</h3>
-          <ul class="check-list">
-            <li>个股日线 K 线、成交量与均线（数据已在本地 SQLite）</li>
-            <li>多指标加权买卖点打分 + 历史胜率（5/10/20 日，滚动样本外）</li>
-            <li>与选股池联动，从选股榜单直接进入个股详情</li>
-          </ul>
+      <div class="notice hidden" id="sig-unavailable"></div>
+      <div id="sig-body">
+        <div class="summary-grid" id="sig-summary"></div>
+
+        <div class="card" id="sig-picker-card">
+          <div class="bt-toolbar">
+            <div>
+              <h3>个股 K 线 + 多指标加权买卖点</h3>
+              <p class="muted small" id="sig-stock-note">—</p>
+            </div>
+            <div class="sig-controls">
+              <div class="search-wrap"><input id="sig-search" type="search" placeholder="搜索观察池代码 / 名称" autocomplete="off" /></div>
+              <select id="sig-stock-select" aria-label="选择标的"></select>
+            </div>
+          </div>
+          <div class="sig-toolbar-row">
+            <div class="seg" id="sig-range-toggle" role="group" aria-label="K线区间">
+              <button class="seg-btn" type="button" data-sig-range="60">近60日</button>
+              <button class="seg-btn active" type="button" data-sig-range="100">近100日</button>
+              <button class="seg-btn" type="button" data-sig-range="140">全部导出</button>
+            </div>
+            <span class="muted small">蜡烛图：红涨绿跌 · 曲线：MA5 / MA10 / MA20 / MA60 · B=进入买点区域 / S=进入卖点区域</span>
+          </div>
+          <div id="sig-stock-head"></div>
+          <div class="sig-kline-box"><svg id="sig-kline" viewBox="0 0 900 430" role="img" aria-label="个股K线图"></svg></div>
+          <div class="sig-legend">
+            <span><i class="lg-k up-c"></i>阳线</span>
+            <span><i class="lg-k down-c"></i>阴线</span>
+            <span><i class="lg-ma ma5"></i>MA5</span>
+            <span><i class="lg-ma ma10"></i>MA10</span>
+            <span><i class="lg-ma ma20"></i>MA20</span>
+            <span><i class="lg-ma ma60"></i>MA60</span>
+            <span><i class="lg-mark buy">B</i>买点标记</span>
+            <span><i class="lg-mark sell">S</i>卖点标记</span>
+          </div>
+          <div class="sig-ind-grid">
+            <div>
+              <h4 class="subhead">买入侧指标得分（0~1，加权得买入分）</h4>
+              <div id="sig-buy-ind"></div>
+            </div>
+            <div>
+              <h4 class="subhead">卖出侧指标得分（0~1，加权得卖出分）</h4>
+              <div id="sig-sell-ind"></div>
+            </div>
+          </div>
         </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>本标的历史信号胜率（按该股自身历史）</h3>
+            <p class="muted small" id="sig-own-note">—</p>
+            <div class="table-wrap"><table class="data-table sig-table" id="sig-own-table"></table></div>
+          </div>
+          <div class="card">
+            <h3>近期信号记录（最近 10 次）</h3>
+            <p class="muted small">事件口径：进入买/卖区域首日；5/10/20 日为信号后相对沪深300 超额（%），未扣成本；空值表示信号后交易日不足。</p>
+            <div class="table-wrap"><table class="data-table sig-table" id="sig-recent-table"></table></div>
+          </div>
+        </div>
+
+        <div class="card" id="sig-global-card">
+          <div class="bt-toolbar">
+            <div>
+              <h3>全市场信号历史胜率（多指标加权买卖点）</h3>
+              <p class="muted small" id="sig-global-note">—</p>
+            </div>
+            <div class="seg" id="sig-period-toggle" role="group" aria-label="样本区间">
+              <button class="seg-btn active" type="button" data-sig-period="full">全样本</button>
+              <button class="seg-btn" type="button" data-sig-period="in_sample">前段 ≤2022</button>
+              <button class="seg-btn" type="button" data-sig-period="out_of_sample">后段 2023起</button>
+            </div>
+          </div>
+          <h4 class="subhead">按信号档位（进入买/卖区域首日计 1 次）</h4>
+          <div class="table-wrap"><table class="data-table sig-table" id="sig-tier-table"></table></div>
+          <h4 class="subhead">按单个指标（得分首次 ≥ 触发阈值 0.6 计 1 次，独立统计）</h4>
+          <div class="table-wrap"><table class="data-table sig-table" id="sig-ind-table"></table></div>
+          <div class="notes" id="sig-notes"></div>
+        </div>
+
+        <div class="card">
+          <h3>指标定义与权重（<code>config/signal_weights.json</code> 可调）</h3>
+          <div class="table-wrap"><table class="data-table sig-table" id="sig-def-table"></table></div>
+        </div>
+
         <div class="card">
           <h3>后置：5m 做T参考</h3>
-          <ul class="check-list muted">
-            <li>分钟线仅作参考展示，首版不纳入回测与信号计算</li>
-            <li>待日线买卖点与回测稳定后再评估分钟数据源与更新方式</li>
-          </ul>
+          <p class="muted small">分钟线仅作参考展示，首版不纳入日线信号与回测；待日线买卖点与回测稳定后再评估免费分钟数据源与更新方式。</p>
         </div>
       </div>
     </section>

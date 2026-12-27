@@ -1,0 +1,44 @@
+{
+  "_comment": "多指标加权买卖点配置（signal-v1）。买入侧 8 个指标、卖出侧 8 个指标，各自加权平均为 0~100 分；net = 买入分 - 卖出分；net 超过阈值为买/强买，低于负阈值为卖/强卖。权重设为 0 可关闭该指标。修改后运行 python -m quantlab signals && python -m quantlab build-web。",
+  "version": "signal-v1",
+  "updated_at": "2026-12-27",
+  "horizons": [5, 10, 20],
+  "thresholds": {
+    "strong_buy": 20,
+    "buy": 10,
+    "sell": -10,
+    "strong_sell": -20
+  },
+  "trigger_score": 0.6,
+  "min_coverage": 0.6,
+  "round_trip_cost": 0.0035,
+  "split_date": "2022-12-30",
+  "watchlist": {
+    "main": 50,
+    "chinext": 15,
+    "etf": 10,
+    "signal_extra": 25,
+    "signal_extra_sell": 10,
+    "kline_bars": 140
+  },
+  "buy_weights": {
+    "trend_align": 1.0,
+    "macd_golden": 1.0,
+    "rsi_oversold": 1.0,
+    "kdj_low_cross": 1.0,
+    "boll_lower": 1.0,
+    "vol_breakout": 1.0,
+    "ma_reversion": 1.0,
+    "high_breakout": 1.0
+  },
+  "sell_weights": {
+    "trend_break": 1.0,
+    "macd_dead": 1.0,
+    "rsi_overbought": 1.0,
+    "kdj_high_dead": 1.0,
+    "boll_upper": 1.0,
+    "vol_distribution": 1.0,
+    "ma5_pressure": 1.0,
+    "drawdown_20": 1.0
+  }
+}
