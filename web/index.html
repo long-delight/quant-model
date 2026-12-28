@@ -22,6 +22,61 @@
     <div class="top-status" id="top-status" aria-live="polite"></div>
   </header>
 
+  <!-- 手动更新（数据刷新）：按钮 + 进度 + 结果摘要；入口放在页头下方显眼位置 -->
+  <div class="update-shell" id="update-shell">
+    <div class="update-bar" id="update-bar">
+      <div class="update-head">
+        <div class="update-title">
+          <span class="update-kicker">数据更新</span>
+          <span class="muted small" id="update-hint">—</span>
+        </div>
+        <div class="update-actions">
+          <button class="btn upd-btn" id="update-btn" type="button">手动更新</button>
+          <button class="btn ghost" id="update-config-toggle" type="button" aria-expanded="false">更新设置</button>
+        </div>
+      </div>
+
+      <div class="update-config hidden" id="update-config">
+        <div class="upd-cfg-row">
+          <label class="paper-field upd-cfg-field"><span class="paper-field-label">GitHub Token（细粒度 PAT）</span>
+            <input id="upd-token-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_...（保存后只显示掩码）" /></label>
+          <div class="toolbar ai-actions upd-cfg-btns">
+            <button class="btn" id="upd-token-save" type="button">保存 Token</button>
+            <button class="btn ghost" id="upd-token-clear" type="button">清除 Token</button>
+          </div>
+        </div>
+        <div class="muted small" id="upd-cfg-msg" aria-live="polite"></div>
+        <details class="fold upd-cfg-help">
+          <summary>如何准备 Token（约 1 分钟；只存本机浏览器，不写入仓库/页面数据）</summary>
+          <div class="fold-body">
+            <p>GitHub → 头像 → Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new token：</p>
+            <p>① Repository access 选 <b>Only select repositories</b> → <code>long-delight/quant-model</code>；② Permissions → Repository permissions → <b>Actions: Read and write</b>（Metadata: Read 会自动包含）；③ 有效期建议 ≤ 90 天。</p>
+            <p>Token 只保存在本机浏览器 <code>localStorage</code>（键 <code>quantlab.update.v1</code>），仅用于触发/查询该仓库的 GitHub Actions 运行；不会进入页面数据包、仓库或日志。换浏览器/设备需重新填写；共享电脑请用后点「清除 Token」。</p>
+          </div>
+        </details>
+      </div>
+
+      <div class="update-progress hidden" id="update-progress">
+        <div class="upd-progress-top">
+          <span class="upd-stage" id="upd-stage">—</span>
+          <span class="upd-nums" id="upd-nums">—</span>
+        </div>
+        <div class="upd-bar" id="upd-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="更新进度"><i id="upd-bar-fill"></i></div>
+        <div class="upd-meta muted small" id="upd-meta">—</div>
+      </div>
+
+      <div class="update-error hidden" id="update-error" role="alert">
+        <div class="upd-err-text" id="update-error-text"></div>
+        <div class="upd-err-actions">
+          <button class="btn" id="update-retry-btn" type="button">重试</button>
+          <button class="btn ghost" id="update-open-config" type="button">检查 Token 设置</button>
+        </div>
+      </div>
+
+      <div class="update-result hidden" id="update-result" aria-live="polite"></div>
+    </div>
+  </div>
+
   <nav class="tabs" id="tabs" role="tablist" aria-label="功能分区">
     <button class="tab active" role="tab" aria-selected="true" data-tab="tab-1"><i>01</i>选股打分</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-2"><i>02</i>大盘广度 &amp; 板块</button>
@@ -709,9 +764,24 @@
   </div>
 
   <script src="data/bundle.js"></script>
+  <script>
+    /* 手动更新完成后：若本标签页存有更新的数据包（quantlab.bundle.v1，且 generated_at 比当前新），用它覆盖 window.QUANT_DATA */
+    (function () {
+      try {
+        var raw = sessionStorage.getItem("quantlab.bundle.v1");
+        if (!raw) return;
+        var fresh = JSON.parse(raw);
+        var cur = window.QUANT_DATA;
+        if (fresh && fresh.meta && (!cur || !cur.meta || String(fresh.meta.generated_at || "") > String(cur.meta.generated_at || ""))) {
+          window.QUANT_DATA = fresh;
+        }
+      } catch (e) {}
+    })();
+  </script>
   <script src="assets/paper.js"></script>
   <script src="assets/monitor.js"></script>
   <script src="assets/ai-local.js"></script>
+  <script src="assets/update.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

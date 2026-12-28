@@ -26,6 +26,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("Anthropic 风格密钥", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
     ("Google API Key", re.compile(r"AIza[0-9A-Za-z_\-]{30,}")),
     ("GitHub Token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}")),
+    ("GitHub Fine-grained PAT", re.compile(r"github_pat_[A-Za-z0-9_]{30,}")),
     ("私钥块", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("Bearer Token", re.compile(r"Bearer\s+[A-Za-z0-9._\-]{30,}")),
     (

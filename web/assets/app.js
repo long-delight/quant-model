@@ -2820,6 +2820,378 @@
     });
   }
 
+  // ================= 手动更新（触发 GitHub Actions 刷新：进度 / 预计剩余 / 结果摘要 / 失败重试） =================
+  const UC = window.UpdateCenter || null;
+  const updState = {
+    settings: null,
+    storageOk: true,
+    busy: false,
+    phase: "idle", // idle | preparing | running | fetching | failed
+    runId: null,
+    runUrl: "",
+    progress: null,
+    error: "",
+    errorUrl: "",
+    result: null,
+    configOpen: false,
+    cfgMsg: "",
+    cfgMsgType: "muted",
+    prevLatestId: 0,
+    pollTimer: null,
+    pollFails: 0,
+    startedAt: 0,
+    attachedNote: "",
+  };
+  const updSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function updTagClass(tag) {
+    return tag === "新增" ? "t-new" : tag === "变化" ? "t-chg" : tag === "无影响" ? "t-none" : "t-warn";
+  }
+
+  function updLoadSettings() {
+    if (!UC) { updState.settings = { token: "", saved_at: "" }; return; }
+    let raw = null;
+    try { raw = localStorage.getItem(UC.CFG_KEY); } catch (e) { updState.storageOk = false; }
+    updState.settings = UC.normalizeSettings(raw);
+  }
+
+  function updPersistSettings(s) {
+    if (!UC) return false;
+    try {
+      localStorage.setItem(UC.CFG_KEY, JSON.stringify({ token: s.token, saved_at: s.saved_at || "" }));
+      updState.storageOk = true;
+      return true;
+    } catch (e) { updState.storageOk = false; return false; }
+  }
+
+  function updSetCfgMsg(msg, type) { updState.cfgMsg = msg || ""; updState.cfgMsgType = type || "muted"; }
+
+  function updRenderResult() {
+    const box = $("update-result");
+    if (!box || !UC) return;
+    const r = updState.result;
+    if (!r || updState.busy) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.classList.remove("hidden");
+    const tabs = Array.isArray(r.tabs) ? r.tabs : [];
+    const items = Array.isArray(r.items) ? r.items : [];
+    let html = '<div class="upd-res-head"><div class="upd-res-titles"><b class="upd-res-title">' + esc(r.headline || "更新完成") + '</b>'
+      + '<span class="muted small upd-res-sub">' + esc(r.sub || "")
+      + (r.durationSec ? " · 本次运行耗时 " + esc(UC.formatDuration(r.durationSec)) + "（含排队/构建）" : "")
+      + (r.runId ? " · 运行 #" + esc(r.runId) : "") + '</span></div>'
+      + '<button class="btn ghost" id="update-result-close" type="button">收起摘要</button></div>';
+    if (items.length) {
+      html += '<div class="upd-res-section-title">本次更新了哪些数据 / 内容</div><ul class="upd-items">'
+        + items.map((it) => '<li><span class="upd-k">' + esc(it.k) + '</span><span class="upd-v">' + esc(it.v) + '</span></li>').join("")
+        + '</ul>';
+    }
+    if (tabs.length) {
+      html += '<div class="upd-res-section-title">对七个功能分区的影响</div><div class="upd-tabs">'
+        + tabs.map((t) => '<div class="upd-tab-row"><span class="upd-tag ' + updTagClass(t.tag) + '">' + esc(t.tag) + '</span>'
+          + '<b class="upd-tab-name">' + esc(t.name || t.key) + '</b><span class="upd-tab-text">' + esc(t.text || "") + '</span></div>').join("")
+        + '</div>';
+    }
+    if (r.fallback) {
+      html += '<div class="notice" style="margin:8px 0 0">' + esc(r.note || "未能读取到新数据包，无法生成分项影响；请稍后刷新页面查看最新数据。") + '</div>';
+    }
+    html += '<div class="muted small upd-res-foot">数据已由 GitHub Actions 重新生成并发布；摘要仅展示，不构成投资建议。'
+      + (r.runUrl ? ' <a href="' + esc(r.runUrl) + '" target="_blank" rel="noopener">查看本次 Actions 运行</a>' : '') + '</div>';
+    box.innerHTML = html;
+    const closeBtn = $("update-result-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        updState.result = null;
+        try { sessionStorage.removeItem(UC.RESULT_KEY); } catch (e) {}
+        updRenderResult();
+      });
+    }
+  }
+
+  function updPaintProgress() {
+    const prog = $("update-progress");
+    if (!prog || !UC) return;
+    if (!updState.busy) { prog.classList.add("hidden"); return; }
+    prog.classList.remove("hidden");
+    const p = updState.progress || {};
+    const pct = Math.max(0, Math.min(100, Math.round(p.percent == null ? 0 : p.percent)));
+    $("upd-stage").textContent = p.stage || "准备中…";
+    const etaText = pct >= 100 ? "即将完成" : (p.etaSec == null ? "估算中…" : UC.formatEta(p.etaSec));
+    $("upd-nums").textContent = pct + "% · 预计剩余 " + etaText;
+    $("upd-bar-fill").style.width = pct + "%";
+    $("upd-bar").setAttribute("aria-valuenow", String(pct));
+    const parts = [];
+    if (updState.startedAt) parts.push("已用时 " + UC.formatDuration(Math.max(0, Math.round((Date.now() - updState.startedAt) / 1000))));
+    if (updState.runId) parts.push("运行 #" + updState.runId);
+    if (updState.attachedNote) parts.push(updState.attachedNote);
+    parts.push("完成后自动载入新数据并展示更新摘要");
+    $("upd-meta").innerHTML = esc(parts.join(" · ")) + (updState.runUrl ? ' · <a href="' + esc(updState.runUrl) + '" target="_blank" rel="noopener">查看 Actions 运行</a>' : "");
+  }
+
+  function updRenderBar() {
+    if (!UC || !$("update-bar")) return;
+    const s = updState.settings || { token: "" };
+    const tokenOk = !!(s.token && UC.validateSettings(s).ok);
+    const p = updState.progress || {};
+    const pct = updState.busy ? Math.max(0, Math.min(100, Math.round(p.percent == null ? 0 : p.percent))) : 0;
+    const hint = $("update-hint");
+    if (hint) {
+      hint.innerHTML = tokenOk
+        ? 'Token <b>' + esc(UC.maskToken(s.token)) + '</b>（仅存本机浏览器）· 点击触发云端刷新（约 20~25 分钟）'
+        : '尚未配置 GitHub Token —— 点「手动更新」或「更新设置」填写后即可触发云端刷新';
+    }
+    const btn = $("update-btn");
+    if (btn) {
+      btn.disabled = !!updState.busy;
+      btn.classList.toggle("running", !!updState.busy);
+      btn.textContent = !updState.busy
+        ? "手动更新"
+        : (updState.phase === "preparing" ? "触发中…" : updState.phase === "fetching" ? "载入新数据…" : "更新中 " + pct + "%");
+    }
+    const cfg = $("update-config");
+    if (cfg) cfg.classList.toggle("hidden", !updState.configOpen);
+    const tog = $("update-config-toggle");
+    if (tog) tog.setAttribute("aria-expanded", updState.configOpen ? "true" : "false");
+    const keyInput = $("upd-token-input");
+    if (keyInput) keyInput.placeholder = tokenOk ? "已保存 " + UC.maskToken(s.token) + "（留空则保留）" : "github_pat_...（保存后只显示掩码）";
+    const cm = $("upd-cfg-msg");
+    if (cm) {
+      cm.innerHTML = updState.cfgMsg
+        ? '<span class="' + (updState.cfgMsgType === "error" ? "upd-err" : updState.cfgMsgType === "ok" ? "upd-ok" : "muted") + '">' + esc(updState.cfgMsg) + "</span>"
+        : "";
+    }
+    updPaintProgress();
+    const errBox = $("update-error");
+    if (errBox) {
+      const show = !!updState.error && !updState.busy;
+      errBox.classList.toggle("hidden", !show);
+      if (show) {
+        $("update-error-text").innerHTML = esc(updState.error)
+          + (updState.errorUrl ? ' <a href="' + esc(updState.errorUrl) + '" target="_blank" rel="noopener">查看 Actions</a>' : "");
+      }
+    }
+    updRenderResult();
+  }
+
+  function updFail(msg, url) {
+    if (updState.pollTimer) { clearTimeout(updState.pollTimer); updState.pollTimer = null; }
+    updState.busy = false;
+    updState.phase = "failed";
+    updState.error = msg || "更新失败";
+    updState.errorUrl = url || updState.runUrl || "";
+    updState.progress = null;
+    updRenderBar();
+  }
+
+  function updTrack(run) {
+    updState.runId = run && run.id ? run.id : null;
+    updState.runUrl = (run && run.html_url) || "";
+    updState.phase = "running";
+    updState.progress = { percent: 0, stage: "排队中：等待 GitHub 分配运行器", etaSec: null };
+    const t0 = run && (run.run_started_at || run.created_at);
+    if (t0) { const ms = Date.parse(t0); if (!isNaN(ms)) updState.startedAt = ms; }
+    if (!updState.startedAt) updState.startedAt = Date.now();
+    updRenderBar();
+    updPoll();
+  }
+
+  async function updFinishSuccess() {
+    updState.phase = "fetching";
+    updState.progress = { percent: 100, stage: "发布完成，正在载入新数据…", etaSec: 0 };
+    updRenderBar();
+    let fresh = null;
+    for (let i = 0; i < 6; i++) {
+      try {
+        const resp = await fetch("data/bundle.js?t=" + Date.now(), { cache: "no-store" });
+        if (resp && resp.ok) {
+          const txt = await resp.text();
+          const d = UC.parseBundleText(txt);
+          if (d && UC.isNewerBundle(DATA, d)) { fresh = d; break; }
+        }
+      } catch (e) { /* file:// 或网络异常：走下方兜底 */ }
+      await updSleep(4000);
+    }
+    if (fresh) {
+      let summary = null;
+      try { summary = UC.summarizeUpdate(DATA, fresh); } catch (e) { summary = null; }
+      if (summary) {
+        summary.runId = updState.runId;
+        summary.runUrl = updState.runUrl;
+        summary.durationSec = updState.startedAt ? Math.round((Date.now() - updState.startedAt) / 1000) : 0;
+        summary.finished_at = new Date().toISOString();
+        try {
+          sessionStorage.setItem(UC.BUNDLE_KEY, JSON.stringify(fresh));
+          sessionStorage.setItem(UC.RESULT_KEY, JSON.stringify(summary));
+        } catch (e) { /* 存储不可用则直接展示（不重载） */
+          updState.busy = false; updState.phase = "idle"; updState.result = summary; updRenderBar();
+          return;
+        }
+        location.reload();
+        return;
+      }
+    }
+    updState.busy = false; updState.phase = "idle"; updState.error = "";
+    updState.result = {
+      fallback: true,
+      headline: "更新已成功完成并发布",
+      sub: "但未能从当前页面读取到新数据包" + (location.protocol === "file:" ? "（本地 file:// 打开无法读取；请刷新或改用线上页面）" : "（CDN 可能尚未刷新）"),
+      runId: updState.runId, runUrl: updState.runUrl,
+      durationSec: updState.startedAt ? Math.round((Date.now() - updState.startedAt) / 1000) : 0,
+      items: [], tabs: [],
+      note: "请稍等几十秒后刷新页面查看最新数据；GitHub Pages 通常 1 分钟内生效。若反复如此请打开 Actions 运行核对。",
+    };
+    updRenderBar();
+  }
+
+  async function updPoll() {
+    if (!UC || !updState.busy || !updState.runId) return;
+    const token = (updState.settings && updState.settings.token) || "";
+    try {
+      const res = await Promise.all([
+        UC.getRun(updState.runId, { token: token }),
+        UC.getJobs(updState.runId, { token: token }),
+      ]);
+      if (!updState.busy) return;
+      const run = res[0], jobs = res[1];
+      updState.pollFails = 0;
+      if (run && run.html_url) updState.runUrl = run.html_url;
+      updState.progress = UC.computeProgress(run, jobs, Date.now());
+      if (run && run.status === "completed") {
+        if (run.conclusion === "success") { await updFinishSuccess(); return; }
+        updFail("更新运行未成功（GitHub Actions 结论：" + UC.conclusionLabel(run.conclusion) + "）。可点「重试」再次触发，或打开 Actions 日志查看失败原因。", run.html_url);
+        return;
+      }
+      updRenderBar();
+      updState.pollTimer = setTimeout(updPoll, UC.POLL_MS);
+    } catch (e) {
+      updState.pollFails += 1;
+      if (updState.pollFails >= 3) {
+        updFail("查询更新进度失败：" + (e && e.message ? e.message : String(e)), updState.runUrl);
+        return;
+      }
+      updRenderBar();
+      updState.pollTimer = setTimeout(updPoll, UC.POLL_MS);
+    }
+  }
+
+  async function updStart() {
+    if (!UC || updState.busy) return;
+    const v = UC.validateSettings(updState.settings || {});
+    if (!v.ok) {
+      updState.configOpen = true;
+      updSetCfgMsg("请先保存 GitHub Token：" + v.error, "error");
+      updRenderBar();
+      const conf = $("update-config");
+      if (conf) conf.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      const inp = $("upd-token-input");
+      if (inp) inp.focus();
+      return;
+    }
+    if (updState.pollTimer) { clearTimeout(updState.pollTimer); updState.pollTimer = null; }
+    updState.busy = true; updState.phase = "preparing";
+    updState.error = ""; updState.errorUrl = ""; updState.attachedNote = "";
+    updState.progress = { percent: 0, stage: "正在连接 GitHub…", etaSec: null };
+    updState.startedAt = Date.now(); updState.runId = null; updState.runUrl = ""; updState.pollFails = 0;
+    updState.result = null;
+    try { sessionStorage.removeItem(UC.RESULT_KEY); } catch (e) {}
+    updRenderBar();
+    const token = v.settings.token;
+    try {
+      const runs = await UC.listRuns({ token: token });
+      if (!updState.busy) return;
+      const active = UC.pickActiveRun(runs);
+      if (active) {
+        updState.attachedNote = "检测到已有更新任务在运行，已接入其进度";
+        updTrack(active);
+        return;
+      }
+      const prevLatest = runs.reduce((m, r) => Math.max(m, Number(r && r.id) || 0), 0);
+      updState.prevLatestId = prevLatest;
+      updState.progress.stage = "已提交更新请求，等待 GitHub 创建运行…";
+      updRenderBar();
+      await UC.dispatchUpdate({ token: token });
+      let found = null;
+      for (let i = 0; i < 12; i++) {
+        await updSleep(i === 0 ? 1800 : 2500);
+        const list = await UC.listRuns({ token: token });
+        found = UC.findNewRun(list, prevLatest);
+        if (found) break;
+      }
+      if (!updState.busy) return;
+      if (!found) {
+        updFail("更新请求已提交，但 20 秒内未看到新的运行记录（GitHub 可能有延迟）。请稍候重试，或打开 Actions 页面查看。",
+          "https://github.com/" + UC.REPO.owner + "/" + UC.REPO.name + "/actions");
+        return;
+      }
+      updTrack(found);
+    } catch (e) {
+      updFail((e && e.message ? e.message : String(e)) || "触发更新失败", "");
+    }
+  }
+
+  function initUpdateCenter() {
+    if (!UC || !$("update-bar")) return;
+    updLoadSettings();
+    try {
+      const rr = sessionStorage.getItem(UC.RESULT_KEY);
+      if (rr) updState.result = JSON.parse(rr);
+    } catch (e) { updState.result = null; }
+    const btn = $("update-btn");
+    if (btn) btn.addEventListener("click", () => { updStart(); });
+    const retry = $("update-retry-btn");
+    if (retry) retry.addEventListener("click", () => { updStart(); });
+    const tog = $("update-config-toggle");
+    if (tog) tog.addEventListener("click", () => { updState.configOpen = !updState.configOpen; updSetCfgMsg("", "muted"); updRenderBar(); });
+    const openCfg = $("update-open-config");
+    if (openCfg) openCfg.addEventListener("click", () => {
+      updState.configOpen = true; updRenderBar();
+      const inp = $("upd-token-input"); if (inp) inp.focus();
+    });
+    const saveBtn = $("upd-token-save");
+    if (saveBtn) saveBtn.addEventListener("click", () => {
+      const inp = $("upd-token-input");
+      const val = ((inp && inp.value) || "").trim();
+      const existing = (updState.settings && updState.settings.token) || "";
+      if (!val && existing && UC.validateSettings({ token: existing }).ok) {
+        updSetCfgMsg("输入为空，已保留现有 Token（" + UC.maskToken(existing) + "）。", "ok");
+        updRenderBar();
+        return;
+      }
+      const v = UC.validateSettings({ token: val });
+      if (!v.ok) { updSetCfgMsg("保存失败：" + v.error, "error"); updRenderBar(); return; }
+      const s = { token: v.settings.token, saved_at: new Date().toISOString().replace("T", " ").slice(0, 19) };
+      updState.settings = s;
+      const stored = updPersistSettings(s);
+      if (inp) inp.value = "";
+      updSetCfgMsg(stored
+        ? "已保存到本机浏览器（" + UC.maskToken(s.token) + "）；仅用于触发/查询 GitHub Actions，不写入仓库与页面数据。" + (updState.storageOk ? "" : "")
+        : "浏览器 localStorage 不可用，Token 仅保留在当前页面（刷新即失效）。", stored ? "ok" : "error");
+      updRenderBar();
+    });
+    const clearBtn = $("upd-token-clear");
+    if (clearBtn) clearBtn.addEventListener("click", () => {
+      updState.settings = { token: "", saved_at: "" };
+      try { localStorage.removeItem(UC.CFG_KEY); } catch (e) { updState.storageOk = false; }
+      const inp = $("upd-token-input"); if (inp) inp.value = "";
+      updSetCfgMsg("已清除本机保存的 GitHub Token。", "ok");
+      updRenderBar();
+    });
+    setInterval(() => { if (updState.busy) updPaintProgress(); }, 1000);
+    updRenderBar();
+    // 页面加载时若已配置 Token：轻量检查是否有进行中的更新，自动接入进度
+    const s0 = updState.settings || {};
+    if (s0.token && UC.validateSettings(s0).ok) {
+      UC.listRuns({ token: s0.token }).then((runs) => {
+        if (updState.busy) return;
+        const active = UC.pickActiveRun(runs);
+        if (active) {
+          updState.busy = true;
+          updState.attachedNote = "检测到进行中的更新任务，已自动接入进度";
+          updState.error = ""; updState.errorUrl = "";
+          updTrack(active);
+        }
+      }).catch(() => {});
+    }
+  }
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -2834,4 +3206,5 @@
   renderPaper();
   renderMonitor();
   renderAiLocal();
+  initUpdateCenter();
 })();
