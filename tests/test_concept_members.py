@@ -207,6 +207,39 @@ class ConceptMembersTests(unittest.TestCase):
         self.assertFalse(r["available"])
         self.assertIn("concept-deep", r["reason"])
 
+    def test_build_concept_deep_prefers_latest_over_scoring_date(self):
+        # 复现 refresh 顺序：cmd_update 已写入 latest_trade_date=新交易日，scoring_trade_date 仍是上一交易日。
+        # 修复前 build_concept_deep 会优先 scoring_trade_date，导致报告按昨日取成分、date 停在昨日。
+        d_prev, d_new = self.dates[-2], self.dates[-1]
+        seed_concepts(self.conn, [d_new])
+        for d, name in [(d_prev, "旧"), (d_new, "新")]:
+            self.conn.execute(
+                "INSERT INTO concept_members (trade_date,board_name,board_code,code,name,rank_in_board,pct_1d,price,amount_label,source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (d, "主题01", "300001", "000001", name, 1, 5.0, 10.0, "1亿", "test"),
+            )
+        store.set_meta(self.conn, "scoring_trade_date", d_prev)
+        store.set_meta(self.conn, "latest_trade_date", d_new)
+        self.conn.commit()
+        r = cm.build_concept_deep(self.conn)
+        self.assertEqual(r["date"], d_new)
+        self.assertEqual(r["coverage"]["member_rows"], 1)
+        self.assertEqual(r["membership"]["names"].get("000001"), "新")
+
+    def test_build_concept_deep_falls_back_to_scoring_date(self):
+        d = self.dates[-1]
+        seed_concepts(self.conn, [d])
+        self.conn.execute(
+            "INSERT INTO concept_members (trade_date,board_name,board_code,code,name,rank_in_board,pct_1d,price,amount_label,source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (d, "主题01", "300001", "000001", "甲", 1, 5.0, 10.0, "1亿", "test"),
+        )
+        store.set_meta(self.conn, "scoring_trade_date", d)
+        self.conn.commit()
+        r = cm.build_concept_deep(self.conn)
+        self.assertEqual(r["date"], d)
+        self.assertTrue(r["available"])
+
 
 if __name__ == "__main__":
     unittest.main()

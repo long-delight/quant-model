@@ -425,7 +425,15 @@ def build_membership_index(members: list[dict]) -> dict:
 
 
 def build_concept_deep(conn: sqlite3.Connection, trade_date: str | None = None) -> dict:
-    trade_date = trade_date or store.get_meta(conn, "scoring_trade_date") or store.get_meta(conn, "latest_trade_date")
+    # 优先 latest_trade_date（cmd_update 写入的新交易日），其次 scoring_trade_date，最后库内最大日线日。
+    # 注意：refresh 里 concept_deep 在 score 之前执行，scoring_trade_date 仍是上一交易日；
+    # 若优先取 scoring_trade_date，会把当日刚抓到的成分写成当日快照、报告却按昨日读取（线上 12-28 曾出现 date=12-25）。
+    trade_date = (
+        trade_date
+        or store.get_meta(conn, "latest_trade_date")
+        or store.get_meta(conn, "scoring_trade_date")
+        or store.max_bar_date(conn)
+    )
     if not trade_date:
         return {"available": False, "reason": "无交易日数据"}
     members = load_members(conn, trade_date)
