@@ -2,13 +2,20 @@ name: refresh-quant-dashboard
 
 # 说明：
 # - 推送到 GitHub 并在仓库 Settings -> Pages 选择 Source: GitHub Actions 后生效。
-# - 默认北京时间周一至周五 18:30 盘后运行；也可在 Actions 页面手动触发。
-# - 使用 actions/cache 复用 data/quant.db，避免每次全量重拉（缓存失效时会自动全量）。
+# - 定时：主 = 北京时间周一至周五 18:30（UTC 10:30）；备用 = 北京时间 20:20（UTC 12:20）。
+#   GitHub Actions 的 schedule 是尽力而为：只从默认分支读取，高负载时会延迟数分钟到
+#   数小时、偶发被丢弃。所以配主 / 备两个点 + 新鲜度闸门（scripts/refresh_gate.py）：
+#   备用点触发时若当日已成功刷新（data/.last_refresh 或 daily_bars 最新交易日 == 今天），
+#   直接跳过 refresh 与 deploy，不会重复跑 20 分钟。
+# - 也可在 Actions 页面手动触发（workflow_dispatch）：手动触发不受闸门限制、始终执行。
+# - 使用 actions/cache 复用 data/quant.db 与 data/.last_refresh，避免每次全量重拉
+#   （缓存失效时会自动全量）。
 # - 免费账号的 GitHub Pages 需要公开仓库；若仓库必须私有，请改用 Cloudflare Pages 等
 #   支持私有仓库的免费静态托管（代码不变，仍部署 web/ 目录）。
 on:
   schedule:
     - cron: "30 10 * * 1-5"
+    - cron: "20 12 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -25,37 +32,54 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore local SQLite cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/quant.db
+            data/.last_refresh
+          key: quant-db-${{ github.run_id }}
+          restore-keys: |
+            quant-db-
+
+      - name: Freshness gate (skip when today already refreshed; manual dispatch always runs)
+        id: gate
+        run: python scripts/refresh_gate.py >> "$GITHUB_OUTPUT" || echo "skip=false" >> "$GITHUB_OUTPUT"
+
       - name: Setup Python
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install dependencies
+        if: steps.gate.outputs.skip != 'true'
         run: pip install -r requirements.txt
 
-      - name: Restore local SQLite cache
-        uses: actions/cache@v4
-        with:
-          path: data/quant.db
-          key: quant-db-${{ github.run_id }}
-          restore-keys: |
-            quant-db-
-
       - name: Refresh data / score / build static site
+        if: steps.gate.outputs.skip != 'true'
         run: python -m quantlab refresh --workers 8
 
+      - name: Mark refresh day (Beijing date)
+        if: steps.gate.outputs.skip != 'true'
+        run: python scripts/refresh_gate.py --mark
+
       - name: Upload Pages artifact
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: web
 
   deploy:
     needs: refresh
+    if: needs.refresh.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
