@@ -493,6 +493,116 @@ test("summarizeUpdate：当日数据未齐回退上一交易日 → 覆盖率行
   assert.match(item("股票覆盖率"), /当日数据未齐，已回退上一完整交易日/);
 });
 
+/* ================= 7. 点击更新前守卫（最新数据确认 / 时段提示） ================= */
+function guardData(trade, opt) {
+  const o = opt || {};
+  const meta = {
+    generated_at: "2026-12-29 19:42:52",
+    trade_date: trade,
+    trade_calendar: o.calendar,
+    coverage: {
+      coverage_gate: o.gate || {
+        complete: true, data_incomplete: false,
+        effective: { trade_date: trade, stock_total: 4424, stock_with_bar: 4420, stock_ratio: 0.9991, etf_total: 1469, etf_with_bar: 1463, etf_ratio: 0.9959 },
+      },
+    },
+  };
+  return { meta };
+}
+
+test("latestExpectedTradeDate：北京时间 15:30 切换 / 交易日历节假日 / 周末", () => {
+  const cal = ["2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-31"];
+  // UTC 02:00 = 北京 10:00（盘中）→ 上一交易日
+  let r = UC.latestExpectedTradeDate(Date.UTC(2026, 11, 29, 2, 0), cal);
+  assert.strictEqual(r.date, "2026-12-28");
+  assert.strictEqual(r.isTradingDay, true);
+  assert.strictEqual(r.clock.hhmm, "10:00");
+  // UTC 08:00 = 北京 16:00（已收盘）→ 当日
+  r = UC.latestExpectedTradeDate(Date.UTC(2026, 11, 29, 8, 0), cal);
+  assert.strictEqual(r.date, "2026-12-29");
+  // 12-30 不在日历（休市）→ 12-29
+  r = UC.latestExpectedTradeDate(Date.UTC(2026, 11, 30, 12, 0), cal);
+  assert.strictEqual(r.date, "2026-12-29");
+  assert.strictEqual(r.isTradingDay, false);
+  // 无日历：周六北京 12:00 → 周五
+  r = UC.latestExpectedTradeDate(Date.UTC(2026, 11, 26, 4, 0), null);
+  assert.strictEqual(r.date, "2026-12-25");
+  assert.strictEqual(r.isTradingDay, false);
+});
+
+test("updateGuard：交易日 18:30 后且数据已最新 → 弹出“已经是最新数据”确认", () => {
+  const now = Date.UTC(2026, 11, 29, 12, 0); // 北京 20:00
+  const g = UC.updateGuard(now, guardData("2026-12-29", { calendar: ["2026-12-28", "2026-12-29"] }));
+  assert.strictEqual(g.needConfirm, true);
+  assert.strictEqual(g.kind, "latest");
+  assert.match(g.title, /当前已是最新数据/);
+  assert.match(g.message, /当前数据已经是最新的一天数据了/);
+  assert.match(g.message, /4420\/4424（99\.9%）/);
+  assert.match(g.message, /确定还要重新更新吗/);
+});
+
+test("updateGuard：交易日 20:00 但数据还是旧一天 → 直接进入更新（不确认）", () => {
+  const now = Date.UTC(2026, 11, 29, 12, 0);
+  const g = UC.updateGuard(now, guardData("2026-12-28", { calendar: ["2026-12-28", "2026-12-29"] }));
+  assert.strictEqual(g.needConfirm, false);
+  assert.strictEqual(g.kind, "");
+  assert.strictEqual(g.isLatest, false);
+});
+
+test("updateGuard：盘中 10:00 且数据已是上一交易日 → 提示已最新并建议 18:30 后再更新", () => {
+  const now = Date.UTC(2026, 11, 29, 2, 0); // 北京 10:00
+  const g = UC.updateGuard(now, guardData("2026-12-28", { calendar: ["2026-12-28", "2026-12-29"] }));
+  assert.strictEqual(g.needConfirm, true);
+  assert.strictEqual(g.kind, "latest_timing");
+  assert.match(g.title, /当前已是最新数据 · 建议 18:30 后再更新/);
+  assert.match(g.message, /当前数据已经是最新的一天数据了/);
+  assert.match(g.message, /盘中\/尚未收盘（北京时间 10:00）/);
+  assert.match(g.message, /建议 18:30 后再更新/);
+});
+
+test("updateGuard：盘中/收盘后未到 18:30 且数据落后 → 提示建议 18:30 后再更新", () => {
+  const cal = ["2026-12-25", "2026-12-28", "2026-12-29"];
+  const g1 = UC.updateGuard(Date.UTC(2026, 11, 29, 2, 0), guardData("2026-12-25", { calendar: cal }));
+  assert.strictEqual(g1.needConfirm, true);
+  assert.strictEqual(g1.kind, "timing");
+  assert.match(g1.title, /建议 18:30 后再更新/);
+  assert.match(g1.message, /盘中\/尚未收盘（北京时间 10:00）/);
+  const g2 = UC.updateGuard(Date.UTC(2026, 11, 29, 8, 0), guardData("2026-12-28", { calendar: cal })); // 北京 16:00
+  assert.strictEqual(g2.needConfirm, true);
+  assert.strictEqual(g2.kind, "timing");
+  assert.match(g2.message, /收盘后数据陆续更新中（北京时间 16:00）/);
+  assert.match(g2.message, /建议 18:30 后再更新/);
+});
+
+test("updateGuard：非交易日 → 数据已最新提示最新；数据落后提示非交易日建议交易日 18:30 后", () => {
+  const cal = ["2026-12-24", "2026-12-25", "2026-12-28"];
+  const sat = Date.UTC(2026, 11, 26, 4, 0); // 北京 12-26 周六 12:00
+  const g1 = UC.updateGuard(sat, guardData("2026-12-25", { calendar: cal }));
+  assert.strictEqual(g1.needConfirm, true);
+  assert.strictEqual(g1.kind, "latest");
+  assert.match(g1.message, /今日为非交易日/);
+  assert.match(g1.message, /当前数据已经是最新的一天数据了/);
+  const g2 = UC.updateGuard(sat, guardData("2026-12-24", { calendar: cal }));
+  assert.strictEqual(g2.needConfirm, true);
+  assert.strictEqual(g2.kind, "timing");
+  assert.match(g2.title, /非交易日 · 建议交易日 18:30 后再更新/);
+  assert.match(g2.message, /今日为非交易日/);
+});
+
+test("updateGuard：数据不完整（gate.data_incomplete）不算最新；18:30 后直接更新", () => {
+  const now = Date.UTC(2026, 11, 29, 12, 0);
+  const g = UC.updateGuard(now, guardData("2026-12-28", {
+    calendar: ["2026-12-28", "2026-12-29"],
+    gate: {
+      complete: false, data_incomplete: true,
+      effective: { trade_date: "2026-12-28", stock_total: 4424, stock_with_bar: 4424, stock_ratio: 1 },
+      pending: { trade_date: "2026-12-29", stock_total: 4424, stock_with_bar: 185, stock_ratio: 0.042 },
+    },
+  }));
+  assert.strictEqual(g.needConfirm, false);
+  assert.strictEqual(g.isLatest, false);
+});
+
 (async () => {
   for (const [name, fn] of tests) {
     try {

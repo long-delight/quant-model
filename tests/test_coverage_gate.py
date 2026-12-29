@@ -279,6 +279,32 @@ def test_stale_partial_rows_and_derived_tables_purged(monkeypatch, tmp_path):
     assert _count(
         db, "SELECT COUNT(*) FROM securities WHERE in_pool=1 AND latest_trade_date=?", (PREV,)
     ) == 12
+    # 概念口径对齐：不完整日（12-29）的快照/成分全部清掉，不残留任何晚于发布交易日的概念数据
+    assert _count(db, "SELECT COUNT(*) FROM concept_daily WHERE trade_date > ?", (PREV,)) == 0
+    assert _count(db, "SELECT COUNT(*) FROM concept_members WHERE trade_date > ?", (PREV,)) == 0
+
+
+def test_rotation_history_as_of_excludes_future_concept_snapshot(tmp_path):
+    from quantlab.concept_members import build_rotation_history
+
+    db = tmp_path / "rot.db"
+    conn = store.connect(db)
+    store.init_db(conn)
+    try:
+        for d, rank in [("2026-12-25", 2), ("2026-12-28", 1), ("2026-12-29", 3)]:
+            conn.execute(
+                "INSERT INTO concept_daily(trade_date, name, rotation_rank, rotation_score) VALUES (?,?,?,?)",
+                (d, "测试概念A", rank, 100 - rank),
+            )
+        conn.commit()
+        h = build_rotation_history(conn, as_of=PREV)
+        assert h["n_dates"] == 2
+        assert h["latest"] == PREV
+        assert "2026-12-29" not in h["dates"]
+        h2 = build_rotation_history(conn)
+        assert h2["latest"] == CANDIDATE and h2["n_dates"] == 3
+    finally:
+        conn.close()
 
 
 def test_timeutil_beijing_offset():

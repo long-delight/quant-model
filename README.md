@@ -1,4 +1,4 @@
-# 大A个人量化工作台（v0.12.1）
+# 大A个人量化工作台（v0.12.2）
 
 仓库：<https://github.com/long-delight/quant-model> · 线上页面（GitHub Pages）：<https://long-delight.github.io/quant-model/>
 
@@ -241,7 +241,16 @@ Tab5 占位页的落地版本：**最近交易日收盘后的异动快照 + 浏�
 - **流水线覆盖率闸门**（`quantlab/data/pipeline.py`）：当日候选 bar 先暂存，计算入池股票/ETF 覆盖率；**股票与 ETF 覆盖率均 ≥90%**（`QUANTLAB_MIN_DAILY_COVERAGE`）才落库并发布该交易日；不足时（缺口 ≤300 只先做 `QUANTLAB_COVERAGE_RETRIES=2` 轮、间隔 25 秒补拉）丢弃当日残行与 `scores/factor_values/concept_daily/concept_members` 派生结果并回退上一完整交易日；回退时跳过概念刷新与概念深度，覆盖报告保留 `coverage_gate`（`pending` 为当日真实覆盖、`effective` 为实际发布日覆盖）。
 - **结果摘要标注股票覆盖率**：手动更新完成后「本次更新了什么」新增「**股票覆盖率**」行：`股票 x/y（zz.z%，门槛 90.0%）；ETF x/y（…）；当日行情覆盖率达标，数据完整`；若发生回退则显示「当日数据未齐，已回退上一完整交易日」，交易日行同步提示未齐股票数。
 - **新鲜度闸门重写**（`scripts/refresh_gate.py`）：以「北京时间 15:30 + 交易日历推导的期望交易日」为准，只有 DB 中该日**股票与 ETF 覆盖率均达标**才 `skip=true`；`.last_refresh` 改为 JSON（`trade_date/coverage/complete/marked_at`），记录数据交易日而非执行日，修复延迟跨午夜任务（如 12-28 定时延迟到 12-29 05:00 北京执行）污染次日闸门、以及残日被当成「今日已刷新」的问题；交易日历随刷新写入库内 `meta.trade_calendar`。
-- **测试**：`tests/test_coverage_gate.py` 5 项（残日回退/完整发布/小缺口重试/旧残行与派生表清理/北京时间偏移）；`tests/test_refresh_gate.py` 更新至 18 项（覆盖率不足不跳过、标记与数据不一致不跳过、延迟跨午夜、交易日历推导、JSON 标记、CLI）；`tests/test_update_js.js` 29 项（新增股票覆盖率完整/回退两场景）。全量 **122 pytest + 29 update + 9 paper + 8 monitor + 10 ai-local Node** 通过。
+- **测试**：`tests/test_coverage_gate.py`、`tests/test_refresh_gate.py`、`tests/test_update_js.js` 覆盖残日回退/重试/派生表清理/北京时间/闸门跨午夜与覆盖率/覆盖率摘要。
+
+### P1 体验与防呆（v0.12.2）
+
+- **点击更新前确认提示**（`web/assets/update.js` `updateGuard` + `app.js`/`index.html`/`style.css` 确认面板）：
+  - 当前页面数据已是最新完成交易日（`trade_date == 当前应完成交易日` 且覆盖率完整）→ 弹出「当前数据已经是最新的一天数据了（交易日 X，股票覆盖率 a/b（p%））。确定还要重新更新吗？」，`取消` / `仍要更新` 由用户决定；交易日 18:30 前还会提示今日行情可能尚未就绪、建议 18:30 后再更新。
+  - 未到数据就绪时段：交易日 15:30 前为「盘中/尚未收盘」、15:30–18:30 为「收盘后数据陆续更新中」→ 提示「建议 18:30 后再更新」并说明数据不完整时系统会自动回退上一完整交易日；非交易日提示「非交易日 · 建议交易日 18:30 后再更新」；交易日 18:30 后且数据确实落后则直接开始更新，不打扰。
+  - 交易日历由 `web_build.py` 在数据包 `meta.trade_calendar` 注入近 45 天+未来交易日窗口（`meta.coverage` 已有覆盖率）；日历缺失时前端退回「工作日 + 北京时间 15:30/18:30」推算。
+- **概念口径对齐**：行情回退上一交易日时，P0 清理当日概念快照/成分并跳过概念刷新与深度抓取；`web_build.py` 发现缓存的概念深度报告日期 ≠ 当前交易日时，改为按当前交易日从库内成分重建（无当日成分则标记不可用），不再展示超前/滞后一天的概念深度；`concept_members.build_rotation_history(conn, as_of=交易日)` 只统计 `trade_date <= 交易日` 的快照，轮动序列不再混入回退日之外的快照。
+- **测试补齐**：新增 `tests/test_review_limits.py`（6 项：主板/创业板/ST 阈值、涨停/跌停/次新/N、C 剔除、9.7% 不误判、连板天数为连续涨停回看、复盘时间为北京时间）；`tests/test_update_js.js` 增至 36 项（`latestExpectedTradeDate` 15:30/节假日/周末、`updateGuard` 七种场景：最新确认、落后直接更新、盘中/收盘后未到 18:30、非交易日、数据不完整）；`test_update_wiring.py` 增加确认面板接线与 `updateGuard` 检查；`test_coverage_gate.py` 增加概念轮动 `as_of` 与不完整日概念表清理断言。全量 **130 pytest + 36 update + 9 paper + 8 monitor + 10 ai-local Node** 通过。
 
 ## 2. 快速开始（Windows）
 

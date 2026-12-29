@@ -13,6 +13,8 @@ class UpdateWiringTests(unittest.TestCase):
             'id="update-shell"', 'id="update-bar"', 'id="update-btn"',
             'id="update-progress"', 'id="upd-stage"', 'id="upd-nums"', 'id="upd-bar-fill"', 'id="upd-meta"',
             'id="update-error"', 'id="update-retry-btn"', 'id="update-result"',
+            'id="update-confirm"', 'id="upd-confirm-title"', 'id="upd-confirm-text"',
+            'id="upd-confirm-ok"', 'id="upd-confirm-cancel"',
             'id="update-config"', 'id="upd-token-input"', 'id="upd-token-save"', 'id="upd-token-clear"',
             "assets/update.js", "quantlab.bundle.v1",
         ):
@@ -67,6 +69,15 @@ class UpdateWiringTests(unittest.TestCase):
         wf = (ROOT / ".github" / "workflows" / "refresh.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", wf)
         self.assertIn('cron: "30 10 * * 1-5"', wf)
+
+    def test_confirm_guard_wired_in_app(self):
+        js = (ROOT / "web" / "assets" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("UC.updateGuard", js)
+        self.assertIn("updRenderConfirm", js)
+        self.assertIn('"upd-confirm-ok"', js)
+        self.assertIn('"upd-confirm-cancel"', js)
+        self.assertIn("opts && opts.confirmed", js)
+        self.assertIn("latestExpectedTradeDate", (ROOT / "web" / "assets" / "update.js").read_text(encoding="utf-8"))
 
     def test_secret_scanner_covers_fine_grained_pat(self):
         txt = (ROOT / "scripts" / "check_secrets.py").read_text(encoding="utf-8")

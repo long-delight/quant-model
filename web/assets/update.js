@@ -396,6 +396,112 @@
     return !!ng && ng > og;
   }
 
+  /* ================= 点击更新前的时段 / 最新数据守卫 ================= */
+  var READY_MINUTES = 15 * 60 + 30;      // 北京时间 15:30 后才把当日视为应完成交易日
+  var RECOMMEND_MINUTES = 18 * 60 + 30;  // 建议 18:30 后再更新（腾讯日线基本补齐）
+
+  function p2(n) { return (n < 10 ? "0" : "") + n; }
+
+  function bjClock(now) {
+    var d = now instanceof Date ? now : new Date(now == null ? Date.now() : now);
+    var t = isFinite(d.getTime()) ? d.getTime() : Date.now();
+    var bj = new Date(t + 8 * 3600 * 1000);
+    var y = bj.getUTCFullYear(), mo = bj.getUTCMonth() + 1, day = bj.getUTCDate();
+    return {
+      date: y + "-" + p2(mo) + "-" + p2(day),
+      minutes: bj.getUTCHours() * 60 + bj.getUTCMinutes(),
+      hhmm: p2(bj.getUTCHours()) + ":" + p2(bj.getUTCMinutes()),
+      weekday: new Date(Date.UTC(y, mo - 1, day)).getUTCDay(),
+      y: y, mo: mo, day: day,
+    };
+  }
+
+  function prevWeekday(info) {
+    var dt = new Date(Date.UTC(info.y, info.mo - 1, info.day));
+    do { dt.setUTCDate(dt.getUTCDate() - 1); } while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6);
+    return dt.getUTCFullYear() + "-" + p2(dt.getUTCMonth() + 1) + "-" + p2(dt.getUTCDate());
+  }
+
+  function latestExpectedTradeDate(now, calendar) {
+    var info = bjClock(now);
+    var today = info.date;
+    var cal = [];
+    if (Array.isArray(calendar)) {
+      for (var i = 0; i < calendar.length; i++) {
+        if (typeof calendar[i] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(calendar[i])) cal.push(calendar[i]);
+      }
+      cal.sort();
+    }
+    if (cal.length && today <= cal[cal.length - 1]) {
+      if (cal.indexOf(today) >= 0) {
+        if (info.minutes < READY_MINUTES) {
+          var prev = cal.filter(function (x) { return x < today; });
+          return { date: prev.length ? prev[prev.length - 1] : today, isTradingDay: true, clock: info };
+        }
+        return { date: today, isTradingDay: true, clock: info };
+      }
+      var before = cal.filter(function (x) { return x <= today; });
+      return { date: before.length ? before[before.length - 1] : today, isTradingDay: false, clock: info };
+    }
+    var weekday = info.weekday >= 1 && info.weekday <= 5;
+    if (weekday && info.minutes >= READY_MINUTES) return { date: today, isTradingDay: true, clock: info };
+    return { date: prevWeekday(info), isTradingDay: weekday, clock: info };
+  }
+
+  function updateGuard(now, data) {
+    var d = data || {};
+    var meta = d.meta || {};
+    var cov = meta.coverage || {};
+    var gate = cov.coverage_gate || {};
+    var eff = gate.effective || {};
+    var cur = String(meta.trade_date || "");
+    var exp = latestExpectedTradeDate(now, meta.trade_calendar);
+    var info = exp.clock;
+    var isLatest = !!cur && cur === exp.date && !gate.data_incomplete;
+    var readyWindow = !!exp.isTradingDay && info.minutes >= RECOMMEND_MINUTES;
+    // 非交易日没有当日数据要等，不阻塞提示；但交易日 18:30 前都建议稍后再更新。
+    var covText = "";
+    if (eff.stock_total != null && eff.stock_with_bar != null) {
+      covText = "，股票覆盖率 " + eff.stock_with_bar + "/" + eff.stock_total + "（" + fmtPct(eff.stock_ratio) + "）";
+    }
+    var activePhase = info.minutes < READY_MINUTES ? "盘中/尚未收盘" : "收盘后数据陆续更新中";
+    var base = {
+      currentDate: cur, expectedDate: exp.date, bjTime: info.hhmm,
+      isTradingDay: exp.isTradingDay, readyWindow: readyWindow, isLatest: isLatest,
+    };
+    if (isLatest) {
+      var lines = ["当前数据已经是最新的一天数据了（交易日 " + cur + covText + "）。"];
+      var kind = "latest", title = "当前已是最新数据";
+      if (!readyWindow) {
+        if (exp.isTradingDay) {
+          kind = "latest_timing";
+          title = "当前已是最新数据 · 建议 18:30 后再更新";
+          lines.push("当前为" + activePhase + "（北京时间 " + info.hhmm + "），今日行情可能尚未就绪，建议 18:30 后再更新。");
+        } else {
+          lines.push("今日为非交易日（北京时间 " + info.hhmm + "），最新交易日为 " + exp.date + "，无需更新。");
+        }
+      }
+      lines.push("确定还要重新更新吗？");
+      return Object.assign(base, { needConfirm: true, kind: kind, title: title, message: lines.join("") });
+    }
+    if (!readyWindow) {
+      var lines2 = [];
+      var title2;
+      if (exp.isTradingDay) {
+        title2 = "建议 18:30 后再更新";
+        lines2.push("当前数据为 " + (cur || "—") + "，最新应完成交易日为 " + exp.date + "。");
+        lines2.push("当前为" + activePhase + "（北京时间 " + info.hhmm + "），建议 18:30 后再更新；否则今日行情可能尚未完整（系统会自动回退上一完整交易日）。");
+      } else {
+        title2 = "非交易日 · 建议交易日 18:30 后再更新";
+        lines2.push("今日为非交易日（北京时间 " + info.hhmm + "），最新交易日应为 " + exp.date + "，当前数据为 " + (cur || "—") + "。");
+        lines2.push("建议在交易日 18:30 后再更新。");
+      }
+      lines2.push("确定还要继续更新吗？");
+      return Object.assign(base, { needConfirm: true, kind: "timing", title: title2, message: lines2.join("") });
+    }
+    return Object.assign(base, { needConfirm: false, kind: "", title: "", message: "" });
+  }
+
   function snapshot(data) {
     var d = data || {};
     var meta = d.meta || {};
@@ -690,6 +796,9 @@
     conclusionLabel: conclusionLabel,
     parseBundleText: parseBundleText,
     isNewerBundle: isNewerBundle,
+    bjClock: bjClock,
+    latestExpectedTradeDate: latestExpectedTradeDate,
+    updateGuard: updateGuard,
     snapshot: snapshot,
     summarizeUpdate: summarizeUpdate,
   };

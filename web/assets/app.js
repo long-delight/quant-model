@@ -2841,6 +2841,7 @@
     pollFails: 0,
     startedAt: 0,
     attachedNote: "",
+    confirm: null,
   };
   const updSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -2865,6 +2866,24 @@
   }
 
   function updSetCfgMsg(msg, type) { updState.cfgMsg = msg || ""; updState.cfgMsgType = type || "muted"; }
+
+  function updRenderConfirm() {
+    const box = $("update-confirm");
+    if (!box) return;
+    const c = updState.confirm;
+    const show = !!c && !updState.busy;
+    box.classList.toggle("hidden", !show);
+    if (!show) return;
+    const t = $("upd-confirm-title");
+    if (t) t.textContent = c.title || "确认继续更新";
+    const x = $("upd-confirm-text");
+    if (x) x.textContent = c.message || "";
+  }
+
+  function updClearConfirm() {
+    updState.confirm = null;
+    updRenderConfirm();
+  }
 
   function updRenderResult() {
     const box = $("update-result");
@@ -2969,6 +2988,7 @@
       }
     }
     updRenderResult();
+    updRenderConfirm();
   }
 
   function updFail(msg, url) {
@@ -3072,10 +3092,12 @@
     }
   }
 
-  async function updStart() {
+  async function updStart(opts) {
     if (!UC || updState.busy) return;
     const v = UC.validateSettings(updState.settings || {});
     if (!v.ok) {
+      updState.confirm = null;
+      updRenderConfirm();
       updState.configOpen = true;
       updSetCfgMsg("请先保存 GitHub Token：" + v.error, "error");
       updRenderBar();
@@ -3085,6 +3107,21 @@
       if (inp) inp.focus();
       return;
     }
+    if (!(opts && opts.confirmed)) {
+      let guard = null;
+      try { guard = UC.updateGuard(Date.now(), DATA || window.QUANT_DATA || {}); } catch (e) { guard = null; }
+      if (guard && guard.needConfirm) {
+        updState.confirm = { title: guard.title, message: guard.message, kind: guard.kind };
+        updState.error = ""; updState.errorUrl = "";
+        updRenderBar();
+        const box = $("update-confirm");
+        if (box && box.scrollIntoView) box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        const ok = $("upd-confirm-ok");
+        if (ok) ok.focus();
+        return;
+      }
+    }
+    updState.confirm = null;
     if (updState.pollTimer) { clearTimeout(updState.pollTimer); updState.pollTimer = null; }
     updState.busy = true; updState.phase = "preparing";
     updState.error = ""; updState.errorUrl = ""; updState.attachedNote = "";
@@ -3137,7 +3174,18 @@
     const btn = $("update-btn");
     if (btn) btn.addEventListener("click", () => { updStart(); });
     const retry = $("update-retry-btn");
-    if (retry) retry.addEventListener("click", () => { updStart(); });
+    if (retry) retry.addEventListener("click", () => { updStart({ confirmed: true }); });
+    const confirmOk = $("upd-confirm-ok");
+    if (confirmOk) confirmOk.addEventListener("click", () => {
+      updClearConfirm();
+      updStart({ confirmed: true });
+    });
+    const confirmCancel = $("upd-confirm-cancel");
+    if (confirmCancel) confirmCancel.addEventListener("click", () => {
+      updClearConfirm();
+      const b = $("update-btn");
+      if (b) b.focus();
+    });
     const tog = $("update-config-toggle");
     if (tog) tog.addEventListener("click", () => { updState.configOpen = !updState.configOpen; updSetCfgMsg("", "muted"); updRenderBar(); });
     const openCfg = $("update-open-config");

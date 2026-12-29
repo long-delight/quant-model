@@ -1021,6 +1021,15 @@ rect.sig-candle-down { fill: var(--down); stroke: none; opacity: 0.88; }
 .upd-tab-name { flex: 0 0 auto; color: var(--text); font-size: 12.4px; white-space: nowrap; }
 .upd-tab-text { color: var(--text-2); min-width: 0; word-break: break-word; }
 .upd-res-foot { margin-top: 8px; line-height: 1.6; }
+
+/* 点击更新前的确认提示（已是最新数据 / 建议 18:30 后再更新） */
+.update-confirm {
+  margin-top: 10px; border: 1px solid rgba(180, 83, 9, 0.38); background: #fffbeb;
+  border-radius: 11px; padding: 10px 12px;
+}
+.upd-confirm-title { font-size: 13.5px; font-weight: 700; color: #92400e; margin-bottom: 4px; line-height: 1.5; }
+.upd-confirm-text { font-size: 12.8px; line-height: 1.7; color: #713f12; word-break: break-word; }
+.upd-confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
 @media (max-width: 760px) {
   .update-bar { padding: 9px 11px; }
   .upd-k { flex-basis: 84px; }

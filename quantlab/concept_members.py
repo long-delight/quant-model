@@ -217,12 +217,22 @@ def load_members(conn: sqlite3.Connection, trade_date: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def build_rotation_history(conn: sqlite3.Connection) -> dict:
-    """由 concept_daily 多交易日快照生成概念轮动序列（不虚构历史）。"""
-    rows = conn.execute(
-        "SELECT trade_date, name, rotation_rank, rotation_score, pct_1d, ret_5d, net_flow_1d "
-        "FROM concept_daily ORDER BY trade_date, name"
-    ).fetchall()
+def build_rotation_history(conn: sqlite3.Connection, as_of: str | None = None) -> dict:
+    """由 concept_daily 多交易日快照生成概念轮动序列（不虚构历史）。
+
+    as_of 给定时只读取 <= as_of 的快照，避免行情回退上一交易日时把更新日概念混入。
+    """
+    if as_of:
+        rows = conn.execute(
+            "SELECT trade_date, name, rotation_rank, rotation_score, pct_1d, ret_5d, net_flow_1d "
+            "FROM concept_daily WHERE trade_date<=? ORDER BY trade_date, name",
+            (str(as_of),),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT trade_date, name, rotation_rank, rotation_score, pct_1d, ret_5d, net_flow_1d "
+            "FROM concept_daily ORDER BY trade_date, name"
+        ).fetchall()
     dates = sorted({r["trade_date"] for r in rows})
     if not dates:
         return {"available": False, "n_dates": 0, "dates": [], "series": [], "notes": ["无概念板块快照。"]}
@@ -439,7 +449,7 @@ def build_concept_deep(conn: sqlite3.Connection, trade_date: str | None = None) 
         return {"available": False, "reason": "无交易日数据"}
     members = load_members(conn, trade_date)
     ladders = build_board_ladders(conn, trade_date, members)
-    history = build_rotation_history(conn)
+    history = build_rotation_history(conn, as_of=trade_date)
     membership = build_membership_index(members)
     raw = store.get_meta(conn, "concept_members_summary")
     try:

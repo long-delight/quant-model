@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 
@@ -20,7 +20,7 @@ from .config import (
     WEB_DATA_DIR,
 )
 from .data import store
-from .timeutil import now_str
+from .timeutil import now_str, today_bj
 from .factors.library import PLANNED_FACTORS
 from .paper import build_paper_payload
 from .review import build_market_review
@@ -45,6 +45,17 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     scoring = _jloads(store.get_meta(conn, "scoring_summary"), {})
     weights, weight_rows = resolve_weights()
     weight_map = {r["key"]: r for r in weight_rows}
+
+    # 近 45 天 + 后续交易日的交易日历窗口（供前端判断“今天是否已是最新交易日”/提示 18:30 后再更新）
+    cal_raw = store.get_meta(conn, "trade_calendar")
+    cal_window: list[str] = []
+    if cal_raw:
+        try:
+            cal_all = [str(x) for x in json.loads(cal_raw)]
+            cutoff = (today_bj() - timedelta(days=45)).isoformat()
+            cal_window = sorted({d for d in cal_all if d >= cutoff})
+        except Exception:  # noqa: BLE001
+            cal_window = []
 
     meta_factors = []
     for f in scoring.get("factor_metadata") or []:
@@ -110,7 +121,9 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
 
     market = build_market_review(conn, trade_date)
     concept_deep = _jloads(store.get_meta(conn, "concept_deep_report"), None)
-    if not concept_deep:
+    # 概念深度必须与发布日期对齐：若缓存报告的日期不是当前交易日（例如行情回退上一交易日），
+    # 不用旧日/超前日的报告，改为按当前交易日从库内成分重建（无当日成分则 available=False）。
+    if not concept_deep or str(concept_deep.get("date") or "") != str(trade_date):
         from .concept_members import build_concept_deep
 
         concept_deep = build_concept_deep(conn, trade_date)
@@ -142,6 +155,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "disclaimer": "仅用于个人量化研究与学习，不构成投资建议，不荐股、不代下单、不承诺收益。历史统计不代表未来表现。",
             "flag_labels": flag_labels,
             "coverage": coverage,
+            "trade_calendar": cal_window,
             "scoring": {
                 k: v for k, v in scoring.items() if k not in ("factor_metadata", "planned_factors")
             },
