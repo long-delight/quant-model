@@ -20,6 +20,7 @@ from .config import (
     WEB_DATA_DIR,
 )
 from .data import store
+from .timeutil import now_str
 from .factors.library import PLANNED_FACTORS
 from .paper import build_paper_payload
 from .review import build_market_review
@@ -135,7 +136,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "title": "大A个人量化工作台",
             "subtitle": "多因子打分 · 复盘 · 概念板块 · 回测/因子复核 · 个股K线买卖点 · 离线模拟盘 · 离线优先",
             "version": __version__,
-            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "generated_at": now_str(),
             "trade_date": trade_date,
             "mode": "本地离线 · 未接入 AI / 实盘",
             "disclaimer": "仅用于个人量化研究与学习，不构成投资建议，不荐股、不代下单、不承诺收益。历史统计不代表未来表现。",
@@ -161,7 +162,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         "monitor": monitor,
         "review": {
             "date": trade_date,
-            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "generated_at": now_str(),
             "top_main": top_main,
             "top_chinext": top_chinext,
             "top_etf": top_etf,

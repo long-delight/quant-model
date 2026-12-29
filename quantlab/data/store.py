@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..config import DB_PATH
+from ..timeutil import now_str
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -206,7 +207,7 @@ def upsert_securities(conn: sqlite3.Connection, records: Iterable[dict[str, Any]
         "ON CONFLICT(code) DO UPDATE SET "
         + ",".join(f"{c}=excluded.{c}" for c in SECURITY_COLUMNS if c != "code")
     )
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_str()
     rows = []
     for rec in records:
         base = {
@@ -283,7 +284,7 @@ def refresh_security_stats(conn: sqlite3.Connection) -> None:
     FROM agg JOIN cnt ON cnt.code=agg.code
     """
     rows = []
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_str()
     for r in conn.execute(sql):
         prev = r["prev_close"]
         pct = (r["latest_close"] / prev - 1.0) * 100.0 if prev and r["latest_close"] else None

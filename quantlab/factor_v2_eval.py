@@ -18,6 +18,7 @@ from typing import Callable
 from .backtest import BacktestConfig, run_backtest
 from .config import DATA_DIR
 from .data import store
+from .timeutil import now_str
 from .factors import get_factors
 
 Progress = Callable[[str], None]
@@ -149,7 +150,7 @@ def run_v2_evaluation(
     ]
     report = {
         "available": True,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "elapsed_sec": round(time.time() - started, 1),
         "factor_set": "v2",
         "design": "只改定义：取消0~100截断/分段常数，momentum改12-1，bias/trend/trend_stock/price_volume/lower_shadow连续化；方向沿用v1、权重沿用v1等权；不替换现行v1。",

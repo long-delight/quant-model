@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from .data import providers, store
+from .timeutil import now_str
 
 Progress = Callable[[str], None]
 
@@ -301,7 +302,7 @@ def save_concepts(conn: sqlite3.Connection, trade_date: str, metrics: pd.DataFra
         f"INSERT OR REPLACE INTO concept_daily (trade_date, {','.join(cols)}, updated_at) "
         f"VALUES ({','.join(['?'] * (len(cols) + 2))})"
     )
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_str()
     rows = []
     for rec in metrics.to_dict("records"):
         vals = [trade_date]
@@ -358,7 +359,7 @@ def refresh_concepts(
     has20 = bool(metrics.attrs.get("has20", False))
     summary = {
         "trade_date": trade_date,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": now_str(),
         "source": source,
         "source_label": THS_SOURCE_LABEL if source == "ths" else EM_SOURCE_LABEL,
         "board_count": int(n),

@@ -40,6 +40,7 @@ import pandas as pd
 
 from .config import SIGNAL_WEIGHTS_PATH
 from .data import store
+from .timeutil import now_str
 
 Progress = Callable[[str], None]
 BENCHMARK_SYMBOL = "sh000300"
@@ -910,7 +911,7 @@ def run_signal_scan(
     counts = Counter(int(x["lab"]) for x in latest.values())
     label_counts = {LABELS[k]: int(counts.get(k, 0)) for k in (2, 1, 0, -1, -2)}
     elapsed = round(time.time() - started, 1)
-    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    generated_at = now_str()
 
     report = {
         "available": True,

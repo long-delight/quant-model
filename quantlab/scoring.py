@@ -31,6 +31,7 @@ from .config import (
 from .factors import REGISTRY, compute_factors, factor_metadata, get_factors
 from .factors.library import PLANNED_FACTORS  # noqa: F401  (供上层导出)
 from .data import store
+from .timeutil import now_str
 
 Progress = Callable[[str], None]
 
@@ -252,7 +253,7 @@ def run_scoring(
     counts = scores_df.groupby("pool").agg(total=("code", "size"), eligible=("eligible", "sum"))
     summary = {
         "trade_date": trade_date,
-        "computed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "computed_at": now_str(),
         "candidate_count": int(len(cand)),
         "scored_count": int(len(scores_df)),
         "factor_count": int(len(factor_keys)),

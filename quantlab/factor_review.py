@@ -30,6 +30,7 @@ from .backtest import (
     simulate_portfolio,
 )
 from .factors import get_factors
+from .timeutil import now_str
 
 Progress = Callable[[str], None]
 REGIMES = ("up", "side", "down")
@@ -413,7 +414,7 @@ def build_factor_review(
     )
     review = {
         "available": True,
-        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "elapsed_sec": round(time.time() - started, 1),
         "horizon_days": cfg.review_horizon,
         "review_split_date": split,

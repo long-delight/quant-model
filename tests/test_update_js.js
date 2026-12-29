@@ -46,6 +46,7 @@ function makeData(opt) {
         bar_rows: o.bar_rows == null ? 10280569 : o.bar_rows,
         bar_dates: o.bar_dates == null ? 2425 : o.bar_dates,
         bar_max_date: o.bar_max_date || trade,
+        coverage_gate: o.coverage_gate,
       },
       scoring: {},
     },
@@ -434,9 +435,62 @@ test("snapshot：兼容空对象 / 缺失字段不抛错", () => {
   const sn = UC.snapshot({});
   assert.strictEqual(sn.trade_date, "");
   assert.strictEqual(sn.scored_n, 0);
+  assert.strictEqual(sn.cov_complete, null);
   const s = UC.summarizeUpdate({}, {});
   assert.strictEqual(s.tabs.length, 7);
   assert.ok(s.tabs.every((t) => t.tag === "需关注"));
+});
+
+test("summarizeUpdate：展示本次股票覆盖率（完整）与北京时间标注", () => {
+  const oldD = makeData({ trade_date: "2026-12-28" });
+  const newD = makeData({
+    trade_date: "2026-12-29",
+    generated_at: "2026-12-29 19:05:00",
+    coverage_gate: {
+      status: "complete",
+      complete: true,
+      data_incomplete: false,
+      min_required: 0.9,
+      effective: {
+        trade_date: "2026-12-29", stock_total: 4424, stock_with_bar: 4424, stock_ratio: 1,
+        etf_total: 1469, etf_with_bar: 1469, etf_ratio: 1, complete: true, ratio: 1,
+      },
+      pending: null,
+    },
+  });
+  const s = UC.summarizeUpdate(oldD, newD);
+  const item = (k) => s.items.find((x) => x.k === k).v;
+  assert.match(item("股票覆盖率"), /股票 4424\/4424（100\.0%，门槛 90\.0%）/);
+  assert.match(item("股票覆盖率"), /ETF 1469\/1469（100\.0%）/);
+  assert.match(item("股票覆盖率"), /当日行情覆盖率达标，数据完整/);
+  assert.ok(s.sub.indexOf("（北京时间）") > 0);
+});
+
+test("summarizeUpdate：当日数据未齐回退上一交易日 → 覆盖率行与交易日行标注", () => {
+  const oldD = makeData({ trade_date: "2026-12-28" });
+  const newD = makeData({
+    trade_date: "2026-12-28",
+    coverage_gate: {
+      status: "incomplete_fallback",
+      complete: false,
+      data_incomplete: true,
+      min_required: 0.9,
+      effective: {
+        trade_date: "2026-12-28", stock_total: 4424, stock_with_bar: 4424, stock_ratio: 1,
+        etf_total: 1469, etf_with_bar: 1469, etf_ratio: 1, complete: true, ratio: 1,
+      },
+      pending: {
+        trade_date: "2026-12-29", stock_total: 4424, stock_with_bar: 185, stock_ratio: 0.042,
+        etf_total: 1469, etf_with_bar: 1281, etf_ratio: 0.872, complete: false,
+      },
+    },
+  });
+  const s = UC.summarizeUpdate(oldD, newD);
+  const item = (k) => s.items.find((x) => x.k === k).v;
+  assert.match(item("交易日"), /2026-12-29 行情未齐（股票 185\/4424，4\.2%）/);
+  assert.match(item("交易日"), /本次已回退该完整交易日/);
+  assert.match(item("股票覆盖率"), /股票 4424\/4424（100\.0%，门槛 90\.0%）/);
+  assert.match(item("股票覆盖率"), /当日数据未齐，已回退上一完整交易日/);
 });
 
 (async () => {

@@ -13,6 +13,7 @@ from .data import store
 from .data.pipeline import load_coverage_report, update_market_data
 from .factors import get_factors
 from .scoring import run_scoring
+from .timeutil import now_str, today_bj
 from .web_build import build_web
 
 
@@ -27,7 +28,7 @@ def cmd_init_weights(args: argparse.Namespace) -> int:
     factors = get_factors()
     payload = {
         "_comment": "因子权重（首版等权起步）。weight=0 可暂时关闭某因子；新增因子默认权重 1.0。修改后重新运行 python -m quantlab score && python -m quantlab build-web。",
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": now_str(),
         "factors": {f.key: 1.0 for f in factors},
     }
     WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +113,7 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
         store.init_db(conn)
-        end_date = args.end or store.max_bar_date(conn) or datetime.now().strftime("%Y-%m-%d")
+        end_date = args.end or store.max_bar_date(conn) or today_bj().isoformat()
         rows = providers.fetch_tencent_index_daily("sh000300", args.start, end_date)
         n = store.upsert_benchmark(conn, "sh000300", rows)
         summary = {
@@ -232,8 +233,16 @@ def cmd_build_web(args: argparse.Namespace) -> int:
 def cmd_refresh(args: argparse.Namespace) -> int:
     if not args.skip_fetch:
         cmd_update(args)
+    report = load_coverage_report()
+    incomplete = bool((report.get("coverage_gate") or {}).get("data_incomplete"))
     if not getattr(args, "skip_concept_deep", False):
-        cmd_concept_deep(args)
+        if incomplete:
+            _p(
+                f"[跳过] 概念深度：日历交易日 {report.get('calendar_trade_date')} 行情数据不完整，"
+                f"本次回退 {report.get('latest_trade_date')} 发布，保留原概念深度报告"
+            )
+        else:
+            cmd_concept_deep(args)
     if not args.skip_score:
         # 刷新后旧回测结果对应的交易日可能已变化；本次若跳过回测，仍保留旧报告供页面查看
         cmd_score(args)
@@ -255,12 +264,24 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     report = load_coverage_report()
     if report:
+        gate = report.get("coverage_gate") or {}
+        cov = gate.get("effective") or {}
         _p(
             "行情覆盖: "
             f"最新交易日 {report.get('latest_trade_date')}，日线 {report.get('bar_rows', 0)} 行 / "
             f"{report.get('bar_dates', 0)} 个交易日，可打分 {report.get('ready_for_scoring', 0)} 只，"
             f"拉取失败 {report.get('failed_count', 0)} 只"
         )
+        if cov:
+            _p(
+                "股票覆盖率: "
+                f"股票 {cov.get('stock_with_bar')}/{cov.get('stock_total')}"
+                f"（{float(cov.get('stock_ratio') or 0) * 100:.1f}%），ETF "
+                f"{cov.get('etf_with_bar')}/{cov.get('etf_total')}"
+                f"（{float(cov.get('etf_ratio') or 0) * 100:.1f}%），"
+                f"门槛 {float(cov.get('min_required') or 0) * 100:.0f}%，"
+                f"{'当日数据完整' if gate.get('complete') else '当日数据未齐，已回退 ' + str(report.get('latest_trade_date'))}"
+            )
     conn = store.connect(DB_PATH)
     try:
         summary_raw = store.get_meta(conn, "scoring_summary")

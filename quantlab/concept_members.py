@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Callable
 
 from .data import providers, store
+from .timeutil import now_str
 
 Progress = Callable[[str], None]
 
@@ -141,7 +142,7 @@ def refresh_concept_members(
         return {"available": False, "trade_date": trade_date, "reason": "概念索引不可用", "error": msg[:200]}
 
     rows: list[tuple] = []
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = now_str()
     errors: list[dict] = []
     matched = 0
     for b_i, b in enumerate(focus):
@@ -451,7 +452,7 @@ def build_concept_deep(conn: sqlite3.Connection, trade_date: str | None = None) 
         "available": bool(members),
         "version": "concept-deep-v1",
         "date": trade_date,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "source_label": SOURCE_LABEL,
         "reason": "" if members else "尚无重点概念成分快照：运行 python -m quantlab concept-deep 抓取（失败自动保留旧数据）。",
         "coverage": {

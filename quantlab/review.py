@@ -12,6 +12,7 @@ import sqlite3
 from datetime import datetime
 
 from .data import store
+from .timeutil import now_str
 
 
 def _limit_pct(board: str, name: str) -> float:
@@ -151,7 +152,7 @@ def build_market_review(conn: sqlite3.Connection, trade_date: str | None = None)
 
     return {
         "date": trade_date,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "available": True,
         "breadth": breadth,
         "by_board": by_board,

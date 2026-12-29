@@ -23,6 +23,7 @@ import pandas as pd
 
 from .data import store
 from .review import _limit_pct
+from .timeutil import now_str
 
 LABELS = {2: "强买", 1: "买", 0: "观望", -1: "卖", -2: "强卖"}
 
@@ -390,7 +391,7 @@ def build_monitor_payload(
         "available": True,
         "version": VERSION,
         "date": trade_date,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "mode": "盘后快照（最近交易日收盘）· 非实时 · 不接 AI · 不推送",
         "stats": stats,
         "candidates": ordered,

@@ -49,6 +49,7 @@ from .config import (
 )
 from .data import store
 from .factor_panel import compute_factor_arrays
+from .timeutil import now_str
 from .factors import get_factors
 from .scoring import resolve_weights
 
@@ -1313,7 +1314,7 @@ def run_backtest(
     main_eq_oos = strategies["main"]["equal"]["metrics"]["out_of_sample"]
     report = {
         "available": True,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "elapsed_sec": round(time.time() - started, 1),
         "data": {
             "start": panel.calendar[0],

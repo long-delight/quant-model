@@ -421,6 +421,20 @@
       bar_rows: num(cov.bar_rows),
       bar_dates: num(cov.bar_dates),
       bar_max: cov.bar_max_date || "",
+      cov_min_required: num(dig(cov, "coverage_gate.min_required")),
+      cov_complete: cov.coverage_gate ? !!cov.coverage_gate.complete : null,
+      cov_effective_date: dig(cov, "coverage_gate.effective.trade_date", "") || "",
+      cov_stock_total: num(dig(cov, "coverage_gate.effective.stock_total")),
+      cov_stock_with: num(dig(cov, "coverage_gate.effective.stock_with_bar")),
+      cov_stock_ratio: num(dig(cov, "coverage_gate.effective.stock_ratio")),
+      cov_etf_total: num(dig(cov, "coverage_gate.effective.etf_total")),
+      cov_etf_with: num(dig(cov, "coverage_gate.effective.etf_with_bar")),
+      cov_etf_ratio: num(dig(cov, "coverage_gate.effective.etf_ratio")),
+      cov_data_incomplete: !!(cov.coverage_gate && cov.coverage_gate.data_incomplete),
+      cov_pending_date: dig(cov, "coverage_gate.pending.trade_date", "") || "",
+      cov_pending_stock_with: num(dig(cov, "coverage_gate.pending.stock_with_bar")),
+      cov_pending_stock_total: num(dig(cov, "coverage_gate.pending.stock_total")),
+      cov_pending_stock_ratio: num(dig(cov, "coverage_gate.pending.stock_ratio")),
       scored_n: Array.isArray(score.stocks) ? score.stocks.length : 0,
       score_date: score.date || "",
       market_date: market.date || "",
@@ -474,13 +488,26 @@
     var newDay = !!n.trade_date && n.trade_date !== o.trade_date;
     var hasNew = !!n.trade_date;
 
+    var covWarn = n.cov_data_incomplete
+      ? "；注意：日历交易日 " + (n.cov_pending_date || "—") + " 行情未齐（股票 " + n.cov_pending_stock_with + "/" + n.cov_pending_stock_total + "，" + fmtPct(n.cov_pending_stock_ratio) + "），本次已回退该完整交易日"
+      : "";
     var items = [];
     items.push({
       k: "交易日",
-      v: newDay
+      v: (newDay
         ? (o.trade_date || "—") + " → " + n.trade_date + "（新增 1 个交易日；页面生成于 " + (n.generated_at || "—") + "）"
-        : "未变化（" + (n.trade_date || "—") + "）；本次为同一交易日重算，页面生成于 " + (n.generated_at || "—"),
+        : "未变化（" + (n.trade_date || "—") + "）；本次为同一交易日重算，页面生成于 " + (n.generated_at || "—")) + covWarn,
     });
+    if (n.cov_complete !== null && n.cov_stock_total != null) {
+      var covVal = "股票 " + n.cov_stock_with + "/" + n.cov_stock_total + "（" + fmtPct(n.cov_stock_ratio) + "，门槛 " + fmtPct(n.cov_min_required) + "）";
+      if (n.cov_etf_total != null) {
+        covVal += "；ETF " + n.cov_etf_with + "/" + n.cov_etf_total + "（" + fmtPct(n.cov_etf_ratio) + "）";
+      }
+      covVal += n.cov_data_incomplete
+        ? "；当日数据未齐，已回退上一完整交易日"
+        : "；当日行情覆盖率达标，数据完整";
+      items.push({ k: "股票覆盖率", v: covVal });
+    }
     if (o.version !== n.version && (o.version || n.version)) {
       items.push({ k: "页面版本", v: (o.version || "—") + " → " + (n.version || "—") });
     }
@@ -630,7 +657,7 @@
       old_trade_date: o.trade_date || "",
       new_trade_date: n.trade_date || "",
       headline: newDay ? "数据已更新：" + (o.trade_date || "—") + " → " + n.trade_date : "数据已重算（交易日 " + (n.trade_date || "—") + " 未变）",
-      sub: "版本 " + (n.version || "—") + " · 页面数据生成于 " + (n.generated_at || "—"),
+      sub: "版本 " + (n.version || "—") + " · 页面数据生成于 " + (n.generated_at || "—") + "（北京时间）",
       items: items,
       tabs: tabs,
     };

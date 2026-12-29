@@ -21,6 +21,8 @@ from typing import Any, Callable
 import pandas as pd
 import requests
 
+from ..timeutil import today_bj
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -476,7 +478,7 @@ def fetch_tencent_index_daily(
     仅用于回测/胜率的基准，不参与个股打分。
     """
     start_d = _parse_date(start_date)
-    end_d = _parse_date(end_date or date.today())
+    end_d = _parse_date(end_date or today_bj())
     if start_d > end_d:
         return []
     session = _session()

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .config import PAPER_CONFIG_PATH, PAPER_UNIVERSE_PATH
 from .data import store
+from .timeutil import now_str
 
 BENCHMARK_SYMBOL = "sh000300"
 
@@ -124,7 +125,7 @@ def generate_universe(conn: sqlite3.Connection, *, from_signals: bool = True, pa
                     "可自行增删 codes 后运行 python -m quantlab build-web（需本地库有该标的日线）。"
                     "仅作模拟演练，不代表推荐；标的不构成投资建议。",
         "version": "paper-universe-v1",
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": now_str(),
         "source": source,
         "count": len(uniq),
         "codes": uniq,
@@ -238,7 +239,7 @@ def build_paper_payload(
     return {
         "available": available,
         "version": cfg.get("version", "paper-v1"),
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_str(),
         "trade_date": trade_date,
         "config": cfg,
         "universe": universe,
