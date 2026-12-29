@@ -307,6 +307,22 @@ def test_rotation_history_as_of_excludes_future_concept_snapshot(tmp_path):
         conn.close()
 
 
+def test_incremental_refresh_not_treated_as_full_backfill(monkeypatch, tmp_path):
+    """起始日 12-24 与库最早 12-24 即使相差几天（类似 2017-01-01 vs 2017-01-03）也不应触发全量回补。"""
+    fake = FakeProvider(_codes())
+    fake.allowed = set(_codes())
+    _patch_provider(monkeypatch, tmp_path, fake)
+    first = _run(tmp_path)
+    assert first["latest_trade_date"] == CANDIDATE
+    calls_after_first = sum(fake.calls.values())
+    # 第二次请求的 start_date 提前到 12-20（库最早是 12-24，相差 4 天 < 30 天）：应走增量跳过而非 full
+    second = _run(tmp_path, start_date="2026-12-20")
+    assert second["latest_trade_date"] == CANDIDATE
+    assert second["backfill_note"] is None
+    assert second["skipped_up_to_date"] == 12
+    assert sum(fake.calls.values()) == calls_after_first, "已最新的标的被重新全量拉取"
+
+
 def test_timeutil_beijing_offset():
     now = timeutil.now_bj()
     assert now.utcoffset() == dt.timedelta(hours=8)

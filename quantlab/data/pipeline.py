@@ -226,9 +226,13 @@ def update_market_data(
     min_row = conn.execute("SELECT MIN(trade_date) AS d FROM daily_bars").fetchone()
     db_min = min_row["d"] if min_row and min_row["d"] else None
     backfill_note = None
-    if not full and not limit_stocks and not limit_etfs and db_min and db_min > start_date:
+    # 仅在旧库起点明显晚于目标起始日（>30 个自然日）时才全量回补；
+    # 目标起始日 2017-01-01 的实际首个交易日是 2017-01-03（仅 2 天差），此前会被误判为
+    # “历史不足”导致每次刷新都全量重拉 5893 只、耗时 ~20 分钟。
+    backfill_cutoff = (date.fromisoformat(start_date) + timedelta(days=30)).isoformat()
+    if not full and not limit_stocks and not limit_etfs and db_min and db_min > backfill_cutoff:
         full = True
-        backfill_note = f"本地库起始 {db_min} 晚于目标 {start_date}，自动全量回补历史"
+        backfill_note = f"本地库起始 {db_min} 晚于目标 {start_date}（超过 30 天），自动全量回补历史"
         progress(f"      [回补] {backfill_note}")
     tasks: list[tuple[dict, str, str]] = []
     skipped = 0

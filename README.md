@@ -250,7 +250,8 @@ Tab5 占位页的落地版本：**最近交易日收盘后的异动快照 + 浏�
   - 未到数据就绪时段：交易日 15:30 前为「盘中/尚未收盘」、15:30–18:30 为「收盘后数据陆续更新中」→ 提示「建议 18:30 后再更新」并说明数据不完整时系统会自动回退上一完整交易日；非交易日提示「非交易日 · 建议交易日 18:30 后再更新」；交易日 18:30 后且数据确实落后则直接开始更新，不打扰。
   - 交易日历由 `web_build.py` 在数据包 `meta.trade_calendar` 注入近 45 天+未来交易日窗口（`meta.coverage` 已有覆盖率）；日历缺失时前端退回「工作日 + 北京时间 15:30/18:30」推算。
 - **概念口径对齐**：行情回退上一交易日时，P0 清理当日概念快照/成分并跳过概念刷新与深度抓取；`web_build.py` 发现缓存的概念深度报告日期 ≠ 当前交易日时，改为按当前交易日从库内成分重建（无当日成分则标记不可用），不再展示超前/滞后一天的概念深度；`concept_members.build_rotation_history(conn, as_of=交易日)` 只统计 `trade_date <= 交易日` 的快照，轮动序列不再混入回退日之外的快照。
-- **测试补齐**：新增 `tests/test_review_limits.py`（6 项：主板/创业板/ST 阈值、涨停/跌停/次新/N、C 剔除、9.7% 不误判、连板天数为连续涨停回看、复盘时间为北京时间）；`tests/test_update_js.js` 增至 36 项（`latestExpectedTradeDate` 15:30/节假日/周末、`updateGuard` 七种场景：最新确认、落后直接更新、盘中/收盘后未到 18:30、非交易日、数据不完整）；`test_update_wiring.py` 增加确认面板接线与 `updateGuard` 检查；`test_coverage_gate.py` 增加概念轮动 `as_of` 与不完整日概念表清理断言。全量 **130 pytest + 36 update + 9 paper + 8 monitor + 10 ai-local Node** 通过。
+- **顺带修复**：`pipeline.py` 自动全量回补判定由 `db_min > start_date` 改为超过 30 天才回补（2017-01-01 目标起始日对应实际首个交易日 2017-01-03，旧逻辑每次刷新都误判“历史不足”而全量重拉 5893 只、耗时约 20 分钟）；增量刷新只拉落后/缺失标的，耗时显著下降。
+- **测试补齐**：新增 `tests/test_review_limits.py`（6 项：主板/创业板/ST 阈值、涨停/跌停/次新/N、C 剔除、9.7% 不误判、连板天数为连续涨停回看、复盘时间为北京时间）；`tests/test_update_js.js` 增至 36 项（`latestExpectedTradeDate` 15:30/节假日/周末、`updateGuard` 七种场景：最新确认、落后直接更新、盘中/收盘后未到 18:30、非交易日、数据不完整）；`test_update_wiring.py` 增加确认面板接线与 `updateGuard` 检查；`test_coverage_gate.py` 增至 7 项（新增概念轮动 `as_of`、不完整日概念表清理、增量刷新不误触发全量回补）。全量 **131 pytest + 36 update + 9 paper + 8 monitor + 10 ai-local Node** 通过。
 
 ## 2. 快速开始（Windows）
 
