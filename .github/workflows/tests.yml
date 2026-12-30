@@ -1,0 +1,53 @@
+name: tests
+
+# 防回归：每次推送到 main / PR、手动触发以及每周一凌晨定时运行 Python 与前端 Node 测试。
+# 全部使用离线夹具与 mock 数据源，不访问行情/同花顺等外部网络。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 1 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest
+        run: python -m pytest -q
+
+  node-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run frontend Node unit tests
+        run: |
+          node tests/test_update_js.js
+          node tests/test_paper_js.js
+          node tests/test_monitor_js.js
+          node tests/test_ai_local_js.js
