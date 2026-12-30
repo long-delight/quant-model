@@ -283,13 +283,9 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     if not getattr(args, "skip_signals", False):
         cmd_signals(args)
     if not getattr(args, "skip_board_members", False):
-        if incomplete:
-            _p(
-                f"[跳过] 板块成分：日历交易日 {report.get('calendar_trade_date')} 行情数据不完整，"
-                f"本次保留已有板块成分缓存（数据日 {report.get('latest_trade_date')}）"
-            )
-        else:
-            cmd_board_members(args)
+        # 板块成分基于「已发布交易日」的概念快照（latest_trade_date）：即使日历日行情未齐而回退上一完整交易日，
+        # 该交易日的 concept_daily 已存在，仍可正常抓取/续抓（不再因 data_incomplete 跳过，避免首次永远抓不到）
+        cmd_board_members(args)
     if not args.skip_web:
         cmd_build_web(args)
     return 0

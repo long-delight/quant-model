@@ -723,6 +723,11 @@ class BoardMembersWiringTests(unittest.TestCase):
         wb = (ROOT / "quantlab" / "web_build.py").read_text(encoding="utf-8")
         self.assertIn("quotes_fetcher=providers.fetch_tencent_quotes", wb)
 
+    def test_refresh_does_not_skip_board_members_when_calendar_day_incomplete(self):
+        # 凌晨/盘前触发时日历日行情未齐会回退上一完整交易日；板块成分基于已发布交易日的概念快照，仍应抓取
+        self.assertNotIn("跳过] 板块成分", self.cli)
+        self.assertIn("cmd_board_members(args)", self.cli)
+
     def test_ci_runs_node_test_and_gitignore_covers_generated_file(self):
         self.assertIn("node tests/test_board_members.js", self.tests_yml)
         self.assertIn("web/data/board_members.js", self.gitignore)
