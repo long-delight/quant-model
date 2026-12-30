@@ -33,6 +33,7 @@ class UpdateWiringTests(unittest.TestCase):
             '<script src="assets/monitor.js"></script>',
             '<script src="assets/ai-local.js"></script>',
             '<script src="assets/update.js"></script>',
+            '<script src="assets/stock-detail.js"></script>',
             '<script src="assets/app.js"></script>',
         ]
         pos = [html.index(t) for t in order]

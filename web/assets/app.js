@@ -180,7 +180,7 @@
       return;
     }
     $("top-picks").innerHTML = top.map((s) => `
-      <div class="pick-card" data-code="${esc(s.c)}" role="button" tabindex="0" aria-label="查看 ${esc(s.n)} 因子明细">
+      <div class="pick-card" data-code="${esc(s.c)}" role="button" tabindex="0" aria-label="查看 ${esc(s.n)} 详情与 K 线图" title="点击查看 ${esc(s.n)} 详情与 K 线">
         <div class="pick-top">
           <span class="pick-rank">${esc(label)} · 排名 ${esc(s.rk)}</span>
           <span class="pick-score">${fmt(s.sc, 1)}</span>
@@ -207,7 +207,7 @@
         const tagCls = s.p === "etf" ? "etf" : s.b === "chinext" ? "chinext" : "main";
         const tagLabel = s.p === "etf" ? (s.ec ? ({ broad: "宽基ETF", industry_theme: "行业主题ETF", cross_border: "跨境ETF" }[s.ec] || "ETF") : "ETF") : (s.b === "chinext" ? "创业板" : "主板");
         const rankCls = s.rk <= 10 ? "rank-cell top" : "rank-cell";
-        return `<tr data-code="${esc(s.c)}">
+        return `<tr data-code="${esc(s.c)}" title="点击查看 ${esc(s.n)} 详情与 K 线">
           <td class="${rankCls}">${esc(s.rk)}</td>
           <td class="stock-cell"><span class="nm">${esc(s.n)}</span><span class="cd">${esc(s.c)}</span></td>
           <td class="hide-sm"><span class="tag ${tagCls}">${esc(tagLabel)}</span></td>
@@ -266,7 +266,6 @@
     ).join("");
   }
 
-  // ---- 因子明细弹层 ----
   function fmtRaw(key, v) {
     if (v == null || Number.isNaN(Number(v))) return "—";
     if (key === "ma5_pressure_days") return String(Math.round(Number(v)));
@@ -275,32 +274,233 @@
     return n.toFixed(3);
   }
 
-  function openDetail(code) {
-    const s = (scoresData.stocks || []).find((x) => x.c === code);
-    if (!s) return;
-    const det = (scoresData.details || {})[code] || null;
-    const totalFactors = (factorsData.implemented || []).length;
-    $("modal-title").textContent = `${s.n}（${s.c}）`;
-    $("modal-sub").textContent =
-      `${POOL_LABEL[s.p] || s.p}${s.p === "etf" && s.ec ? " / " + s.ec : ""} · 排名 ${s.rk} / 参与打分 ${stocksInPool(s.p).length} · 数据日 ${scoresData.date || "—"}`;
+  // ---- 个股详情弹层（基本信息 + K线图 + 因子明细） ----
+  const STOCK_DETAIL_ETF = { broad: "宽基ETF", industry_theme: "行业主题ETF", cross_border: "跨境ETF" };
+  const sdState = { seq: 0, code: null, controller: null, timer: null };
+  const sdModule = () => window.StockDetail || null;
 
-    const stats = [
-      { k: "综合分", v: fmt(s.sc, 2), cls: "accent" },
-      { k: "涨跌幅", v: fmtSignedPct(s.pc), cls: pctClass(s.pc) },
-      { k: "最新价", v: fmt(s.cl, 2) },
-      { k: "成交额", v: fmt(s.am, 2) + " 亿" },
-      { k: "换手率", v: s.to == null ? "—" : fmt(s.to, 2) + "%" },
-      { k: "因子覆盖", v: `${s.nf}/${totalFactors}` },
+  function sdAbortKline() {
+    if (sdState.timer) { clearTimeout(sdState.timer); sdState.timer = null; }
+    if (sdState.controller) {
+      try { sdState.controller.abort(); } catch (e) {}
+      sdState.controller = null;
+    }
+  }
+
+  function sdSignalStock(code) {
+    if (!signalsData || !signalsData.available) return null;
+    const map = signalsData.stocks || {};
+    return map[code] || null;
+  }
+
+  function sdLegendHtml(showMarks) {
+    const base = [
+      '<span><i class="lg-k up-c"></i>阳线</span>',
+      '<span><i class="lg-k down-c"></i>阴线</span>',
+      '<span><i class="lg-ma ma5"></i>MA5</span>',
+      '<span><i class="lg-ma ma10"></i>MA10</span>',
+      '<span><i class="lg-ma ma20"></i>MA20</span>',
+      '<span><i class="lg-ma ma60"></i>MA60</span>',
     ];
-    const statsHtml = `<div class="detail-stats">${stats.map((x) =>
-      `<div class="detail-stat"><div class="k">${esc(x.k)}</div><div class="v ${x.cls || ""}">${esc(x.v)}</div></div>`).join("")}</div>`;
+    if (showMarks) {
+      base.push('<span><i class="lg-mark buy">B</i>买点标记</span>');
+      base.push('<span><i class="lg-mark sell">S</i>卖点标记</span>');
+    }
+    return base.join("");
+  }
 
-    const flagsHtml = `<div class="modal-flags"><span class="small muted">风险标记：</span> ${flagHtml(s.fl)}</div>`;
+  function sdKlineStateHtml(kind, title, msg, retryCode) {
+    const icon = kind === "loading"
+      ? '<span class="sd-spinner" aria-hidden="true"></span>'
+      : kind === "error"
+        ? '<span class="sd-state-icon sd-error" aria-hidden="true">!</span>'
+        : '<span class="sd-state-icon" aria-hidden="true">—</span>';
+    const retry = retryCode
+      ? `<button class="btn ghost sd-retry-btn" type="button" data-stock-kline-retry="${esc(retryCode)}">重新获取 K 线</button>`
+      : "";
+    return `<div class="sd-kline-state sd-${esc(kind)}" role="${kind === "error" ? "alert" : "status"}">
+      ${icon}<div class="sd-state-text"><b>${esc(title)}</b><div class="muted small">${esc(msg)}</div>${retry}</div>
+    </div>`;
+  }
 
-    let body = statsHtml + flagsHtml;
-    if (!det) {
-      body += `<div class="notice">因子明细仅随静态包导出各池头部可执行标的（主板前 ${scoresData.top.main} / 创业板前 ${scoresData.top.chinext} / ETF 前 ${scoresData.top.etf}）。该标的综合分已计算，但未导出逐因子明细。</div>`;
-    } else {
+  function sdFillLocalKline(code) {
+    const SD = sdModule();
+    const sg = sdSignalStock(code);
+    const box = $("sd-kline-box");
+    if (!SD || !sg || !box) return false;
+    const metaEl = $("sd-kline-meta");
+    const legendEl = $("sd-kline-legend");
+    const bars = sg.bars || [];
+    const dates = (signalsData && signalsData.dates) || [];
+    if (bars.length < 2) {
+      if (metaEl) metaEl.textContent = "数据源：页面离线数据包 · 数据不足";
+      box.innerHTML = sdKlineStateHtml("empty", "暂无 K 线数据", "该股在观察池中，但离线数据包未包含足够的日线序列。");
+      if (legendEl) legendEl.innerHTML = sdLegendHtml(false);
+      return true;
+    }
+    const range = Math.min(SD.RANGE || 100, bars.length);
+    const firstBar = bars[bars.length - range];
+    const lastBar = bars[bars.length - 1];
+    const startDate = dates[firstBar[0]] || "—";
+    const endDate = dates[lastBar[0]] || "—";
+    if (metaEl) metaEl.textContent = `数据源：页面离线数据包（含 B/S 买卖点标记，离线可用）· 显示近 ${range} 个交易日（${startDate} ~ ${endDate}）`;
+    box.innerHTML = `<svg viewBox="0 0 900 430" class="sd-kline-svg" role="img" aria-label="${esc((sg.n || code) + " K线图")}">${
+      SD.renderKlineSvg({ bars, dates, range, showMarks: true, thresholds: (signalsData.config || {}).thresholds })
+    }</svg>`;
+    if (legendEl) legendEl.innerHTML = sdLegendHtml(true);
+    return true;
+  }
+
+  function sdLoadRemoteKline(code, seq) {
+    const SD = sdModule();
+    const box = $("sd-kline-box");
+    const metaEl = $("sd-kline-meta");
+    const legendEl = $("sd-kline-legend");
+    if (!box || seq !== sdState.seq) return;
+    if (legendEl) legendEl.innerHTML = sdLegendHtml(false);
+    if (!SD) {
+      if (metaEl) metaEl.textContent = "数据源：—";
+      box.innerHTML = sdKlineStateHtml("error", "K 线组件未加载", "缺少 assets/stock-detail.js，请刷新页面或检查部署是否完整。");
+      return;
+    }
+    const url = SD.tencentKlineUrl(code, SD.FETCH_LIMIT || 150);
+    if (!url) {
+      if (metaEl) metaEl.textContent = "数据源：—";
+      box.innerHTML = sdKlineStateHtml("empty", "暂无 K 线数据", "代码格式不支持（仅支持 6 位沪深 A 股/ETF 代码）。");
+      return;
+    }
+    sdAbortKline();
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    sdState.controller = ctrl;
+    let timedOut = false;
+    if (metaEl) metaEl.textContent = "数据源：腾讯行情（按需拉取前复权日线）· 加载中…";
+    box.innerHTML = sdKlineStateHtml("loading", "K 线加载中…", `正在按需获取 ${code} 的前复权日线，通常 1~2 秒完成`);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (ctrl) ctrl.abort();
+    }, 9000);
+    sdState.timer = timer;
+    const done = () => {
+      if (sdState.timer === timer) { clearTimeout(timer); sdState.timer = null; }
+    };
+    fetch(url, { signal: ctrl ? ctrl.signal : undefined, cache: "no-store" })
+      .then((r) => {
+        if (!r.ok) { const err = new Error("HTTP " + r.status); err.type = "http"; throw err; }
+        return r.json();
+      })
+      .then((payload) => {
+        if (seq !== sdState.seq) return;
+        const res = SD.parseTencentKline(payload, code);
+        if (!res.ok) {
+          if (res.reason === "empty" || res.reason === "insufficient") {
+            box.innerHTML = sdKlineStateHtml("empty", "暂无 K 线数据", (res.message || "行情接口未返回日线") + "。基本信息来自页面数据包，可稍后重试。", code);
+            if (metaEl) metaEl.textContent = "数据源：腾讯行情 · 无数据";
+          } else {
+            box.innerHTML = sdKlineStateHtml("error", "K 线加载失败", res.message || "行情数据解析失败", code);
+            if (metaEl) metaEl.textContent = "数据源：腾讯行情 · 加载失败";
+          }
+          return;
+        }
+        const range = Math.min(SD.RANGE || 100, res.bars.length);
+        const startDate = res.dates[res.bars[res.bars.length - range][0]] || res.first;
+        const srcLabel = res.source === "qfq" ? "腾讯行情前复权日线" : "腾讯行情日线";
+        if (metaEl) metaEl.textContent = `数据源：${srcLabel}（按需拉取）· 显示近 ${range} 个交易日（${startDate} ~ ${res.last}）`;
+        box.innerHTML = `<svg viewBox="0 0 900 430" class="sd-kline-svg" role="img" aria-label="${esc(code + " K线图")}">${
+          SD.renderKlineSvg({ bars: res.bars, dates: res.dates, range })
+        }</svg>`;
+        if (legendEl) legendEl.innerHTML = sdLegendHtml(false);
+      })
+      .catch((err) => {
+        if (seq !== sdState.seq) return;
+        if (err && err.name === "AbortError" && !timedOut) return;
+        let reason = "";
+        if (timedOut) reason = "请求超时（9 秒未返回），请检查网络后重试。";
+        else if (err && err.type === "http") reason = `行情接口返回异常（${err.message}），请稍后重试。`;
+        else reason = `网络错误或行情接口暂不可用（${(err && err.message) || "fetch failed"}），请稍后重试。`;
+        box.innerHTML = sdKlineStateHtml("error", "K 线加载失败", reason, code);
+        if (metaEl) metaEl.textContent = "数据源：腾讯行情 · 加载失败";
+      })
+      .then(done, done);
+  }
+
+  function openStockDetail(code, nameHint) {
+    code = String(code == null ? "" : code).trim();
+    if (!code) return;
+    const SD = sdModule();
+    const info = SD ? SD.resolveInfo(DATA, code, nameHint) : {
+      code, name: nameHint || code, found: false, source: "", pool: "", board: "", etfCategory: null,
+      close: null, pct: null, amount: null, turnover: null, score: null, rank: null,
+      nFactors: null, flags: "", note: "",
+    };
+    sdState.seq += 1;
+    const seq = sdState.seq;
+    sdAbortKline();
+    sdState.code = code;
+
+    const boardLabel = ({ main: "主板", chinext: "创业板", etf: "ETF" }[info.board] || info.board || "");
+    const poolLabel = info.pool ? (POOL_LABEL[info.pool] || info.pool) : boardLabel;
+    const typeSuffix = info.pool === "etf" && info.etfCategory ? (" / " + (STOCK_DETAIL_ETF[info.etfCategory] || info.etfCategory)) : "";
+    $("modal-title").textContent = info.name ? `${info.name}（${code}）` : code;
+    const subParts = [];
+    if (poolLabel) subParts.push(poolLabel + typeSuffix);
+    if (info.source === "scores" && info.rank != null) subParts.push(`同池排名 ${info.rank} / ${stocksInPool(info.pool).length}`);
+    subParts.push(`数据日 ${scoresData.date || meta.trade_date || "—"}`);
+    $("modal-sub").textContent = subParts.join(" · ");
+
+    const totalFactors = (factorsData.implemented || []).length;
+    let body = "";
+    if (!info.found) {
+      body += `<div class="notice" style="margin:0 0 12px">页面数据包中未找到 <b>${esc(code)}</b> 的基础信息（可能为未入池、停牌、非 A 股/ETF 代码或数据尚未覆盖）。下方仍会尝试按代码获取 K 线。</div>`;
+    } else if (info.source !== "scores") {
+      body += `<div class="notice" style="margin:0 0 12px">该股不在当日选股打分池（来源：${esc(info.note || "页面其他数据")}）；以下为可获取的基本信息，K 线按代码获取。</div>`;
+    } else if (info.eligible === 0) {
+      body += `<div class="notice" style="margin:0 0 12px">该股当日被标记为风险/不可执行（见风险标记）；仍有综合分与 K 线供研究参考。</div>`;
+    }
+
+    if (info.found) {
+      const stats = [
+        { k: "最新价", v: fmt(info.close, 2) },
+        { k: "涨跌幅", v: fmtSignedPct(info.pct), cls: pctClass(info.pct) },
+        { k: "成交额", v: info.amount == null ? "—" : fmt(info.amount, 2) + " 亿" },
+        { k: "换手率", v: info.turnover == null ? "—" : fmt(info.turnover, 2) + "%" },
+        { k: "综合分", v: info.score == null ? "—" : fmt(info.score, 2), cls: info.score == null ? "" : "accent" },
+        { k: "同池排名", v: info.rank == null ? "—" : ("第 " + Math.round(info.rank)) },
+      ];
+      const statsHtml = `<div class="detail-stats">${stats.map((x) =>
+        `<div class="detail-stat"><div class="k">${esc(x.k)}</div><div class="v ${x.cls || ""}">${esc(x.v)}</div></div>`).join("")}</div>`;
+      const metaBits = [];
+      if (info.pool) metaBits.push(sigPoolTag(info.pool));
+      if (info.source === "scores") {
+        metaBits.push(`<span>因子覆盖 <b>${info.nFactors == null ? "—" : `${info.nFactors}/${totalFactors}`}</b></span>`);
+        metaBits.push(`<span class="small muted">风险标记：</span>${flagHtml(info.flags)}`);
+      }
+      if (info.note) metaBits.push(`<span class="muted small">${esc(info.note)}</span>`);
+      body += statsHtml + (metaBits.length ? `<div class="sd-meta-line">${metaBits.join("")}</div>` : "");
+    }
+
+    const sg = sdSignalStock(code);
+    if (sg) {
+      body += `<div class="sd-signal-line">
+        <span class="sd-signal-label">买卖点信号（规则信号，非投资建议）</span>
+        ${sigLabTag(sg.lab)}
+        <span class="small">买入分 <b class="sig-buy-text">${fmt(sg.bs, 1)}</b></span>
+        <span class="small">卖出分 <b class="sig-sell-text">${fmt(sg.ss, 1)}</b></span>
+        <span class="small">净分 <b>${fmtSignedNum(sg.net, 1)}</b></span>
+        <button class="btn ghost sd-tab3-btn" type="button" data-sd-open-tab3="${esc(code)}">在「03 个股K线」查看买卖点详情 →</button>
+      </div>`;
+    } else if (info.found) {
+      body += `<div class="sd-signal-line muted small">该股不在观察池（K 线买卖点扫描范围），暂无买卖点信号；以下展示 K 线与基础信息。</div>`;
+    }
+
+    body += `<div class="sd-section-head">
+        <div class="modal-section-title">K 线图（日线）</div>
+        <div class="muted small" id="sd-kline-meta">—</div>
+      </div>
+      <div class="sd-kline-box" id="sd-kline-box">${sdKlineStateHtml("loading", "K线加载中…", "正在准备 K 线数据")}</div>
+      <div class="sig-legend sd-kline-legend" id="sd-kline-legend">${sdLegendHtml(false)}</div>`;
+
+    const det = (scoresData.details || {})[code] || null;
+    if (det) {
       const keys = (factorsData.implemented || []).map((f) => f.key).filter((k) => det[k]);
       keys.sort((a, b) => {
         const fa = factorMeta[a] || {}, fb = factorMeta[b] || {};
@@ -324,31 +524,70 @@
         <div class="table-wrap"><table class="detail-table">
           <thead><tr><th>因子 / 口径</th><th class="num">原始值</th><th class="num">标准分</th><th class="num">权重</th><th class="num">贡献分</th></tr></thead>
           <tbody>${rows}</tbody>
-        </table></div>
-        <div class="modal-tip">标准分为同池截面百分位（0~100），方向已统一为“越高越好”；贡献分 = 标准分 × 权重。首版按等权起步；标注“暂定口径”的因子待拿到原始定义后校准。综合分仅为规则打分，不代表未来收益，不构成买卖建议。</div>`;
+        </table></div>`;
+    } else if (info.found && info.score != null) {
+      body += `<div class="notice" style="margin-top:12px">因子明细仅随静态包导出各池头部可执行标的（主板前 ${scoresData.top.main} / 创业板前 ${scoresData.top.chinext} / ETF 前 ${scoresData.top.etf}）。该标的综合分已计算，但未导出逐因子明细。</div>`;
     }
-    if (signalsData && signalsData.available) {
-      body += `<div class="modal-actions"><button class="btn" type="button" id="open-kline-btn" data-code="${esc(code)}">查看个股 K 线 &amp; 买卖点 →</button></div>`;
-    }
+
+    body += `<div class="modal-tip">基本信息来自页面数据包（数据日 ${esc(scoresData.date || meta.trade_date || "—")}）；观察池个股的 K 线来自离线数据包（含 B/S 标记），其余个股按代码从腾讯行情拉取前复权日线。综合分、信号与 K 线均为规则统计，仅作研究参考，不构成投资建议。点击其他个股会同步刷新本弹窗内容。</div>`;
     $("modal-body").innerHTML = body;
     $("modal-backdrop").classList.remove("hidden");
     document.body.style.overflow = "hidden";
+    const scroller = $("modal-body");
+    if (scroller) scroller.scrollTop = 0;
+
+    if (sdFillLocalKline(code)) return;
+    sdLoadRemoteKline(code, seq);
   }
+
+  function openDetail(code, nameHint) { openStockDetail(code, nameHint); }
+
   $("modal-body").addEventListener("click", (e) => {
-    const btn = e.target.closest("#open-kline-btn");
-    if (!btn) return;
-    const code = btn.dataset.code;
-    closeModal();
-    openStockKline(code);
+    const tab3 = e.target.closest("[data-sd-open-tab3]");
+    if (tab3) {
+      const code = tab3.getAttribute("data-sd-open-tab3");
+      closeModal();
+      openStockKline(code);
+      return;
+    }
+    const retry = e.target.closest("[data-stock-kline-retry]");
+    if (retry) {
+      const code = retry.getAttribute("data-stock-kline-retry") || sdState.code;
+      if (code && code === sdState.code) sdLoadRemoteKline(code, sdState.seq);
+    }
   });
 
   function closeModal() {
+    const wasOpen = !$("modal-backdrop").classList.contains("hidden");
     $("modal-backdrop").classList.add("hidden");
     document.body.style.overflow = "";
+    if (wasOpen) {
+      sdState.seq += 1;
+      sdState.code = null;
+      sdAbortKline();
+    }
   }
   $("modal-close").addEventListener("click", closeModal);
   $("modal-backdrop").addEventListener("click", (e) => { if (e.target === $("modal-backdrop")) closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+  // 全站个股点击委托：任何带 data-stock-detail 的列表行/卡片/标签都打开统一详情弹窗。
+  document.addEventListener("click", (e) => {
+    const el = e.target && e.target.closest ? e.target.closest("[data-stock-detail]") : null;
+    if (!el) return;
+    if (e.target.closest("button, a, input, select, textarea, label")) return;
+    if (window.getSelection && String(window.getSelection()).trim()) return;
+    openStockDetail(el.getAttribute("data-stock-detail"), el.getAttribute("data-stock-name") || "");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if ($("modal-backdrop") && !$("modal-backdrop").classList.contains("hidden")) return;
+    const el = e.target && e.target.closest ? e.target.closest("[data-stock-detail]") : null;
+    if (!el || String(el.tagName || "").toUpperCase() === "TR") return;
+    if (e.target.closest("button, a, input, select, textarea")) return;
+    e.preventDefault();
+    openStockDetail(el.getAttribute("data-stock-detail"), el.getAttribute("data-stock-name") || "");
+  });
 
   // ---- Tab 01 事件绑定 ----
   $("pool-toggle").addEventListener("click", (e) => {
@@ -621,7 +860,7 @@
         return `<div class="ladder-group">
           <div class="ladder-title"><span class="streak">${esc(title)}</span><span class="muted">${arr.length} 只</span></div>
           <div class="ladder-chips">${arr.map((x) => `
-            <span class="ladder-chip" title="${esc(x.name)} ${esc(x.code)} · 成交 ${esc(x.amount)} 亿">
+            <span class="ladder-chip ladder-click" data-stock-detail="${esc(x.code)}" data-stock-name="${esc(x.name)}" role="button" tabindex="0" title="点击查看 ${esc(x.name)} ${esc(x.code)} 详情与 K 线 · 成交 ${esc(x.amount)} 亿">
               <span>${esc(x.name)}</span><span class="code">${esc(x.code)}</span>
               <span class="pc">${fmtSignedPct(x.pct_chg)}</span>
               <span class="amt">${x.amount == null ? "" : esc(fmt(x.amount, 1)) + "亿"}</span>
@@ -634,7 +873,7 @@
     $("limit-down-count").textContent = downs.length;
     $("limit-down-list").innerHTML = downs.length
       ? `<div class="limit-down-chips" style="margin-top:8px">${downs.map((x) => `
-          <span class="ladder-chip"><span>${esc(x.name)}</span><span class="code">${esc(x.code)}</span>
+          <span class="ladder-chip ladder-click" data-stock-detail="${esc(x.code)}" data-stock-name="${esc(x.name)}" role="button" tabindex="0" title="点击查看 ${esc(x.name)} ${esc(x.code)} 详情与 K 线"><span>${esc(x.name)}</span><span class="code">${esc(x.code)}</span>
           <span class="pc">${fmtSignedPct(x.pct_chg)}</span></span>`).join("")}</div>`
       : `<p class="muted small" style="margin:8px 0 0">无</p>`;
 
@@ -703,7 +942,7 @@
     $("cd-board-info").textContent =
       `成分 ${b.n} 只 · 当日涨停(估) ${b.lu} 只 · 老龙候选 ${b.od} 只 · 平均涨幅 ${fmtSignedPct(b.avg)}`;
     $("cd-ladder-tbody").innerHTML = (b.ladder || []).map((x) => `
-      <tr>
+      <tr data-stock-detail="${esc(x.c)}" data-stock-name="${esc(x.n)}" title="点击查看 ${esc(x.n)} 详情与 K 线">
         <td>${cdTierTag(x.tier)}</td>
         <td class="sector-name">${esc(x.n)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(x.c)}</span></td>
         <td class="num ${pctClass(x.p1)}">${fmtSignedPct(x.p1)}</td>
@@ -717,7 +956,7 @@
     const olds = b.old_dragons || [];
     $("cd-old-dragons").innerHTML = olds.length
       ? `<div class="cd-old-grid">${olds.map((x) => `
-          <div class="cd-old-card">
+          <div class="cd-old-card" data-stock-detail="${esc(x.c)}" data-stock-name="${esc(x.n)}" role="button" tabindex="0" title="点击查看 ${esc(x.n)} 详情与 K 线">
             <div><span class="nm">${esc(x.n)}</span><span class="cd">${esc(x.c)}</span> <span class="cd-old-tag">老龙回踩</span></div>
             <div class="kv">
               <span>20日涨幅 <b>${fmtSignedPct(x.r20)}</b></span>
@@ -748,9 +987,9 @@
       return;
     }
     box.innerHTML = codes.slice(0, 8).map((c) => `
-      <div style="margin-bottom:6px"><b>${esc(mem.names[c] || c)}</b>
+      <div class="cd-member-item" style="margin-bottom:6px" data-stock-detail="${esc(c)}" data-stock-name="${esc(mem.names[c] || c)}" role="button" tabindex="0" title="点击查看 ${esc(mem.names[c] || c)} 详情与 K 线"><b>${esc(mem.names[c] || c)}</b>
         <span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:11px;margin-left:5px">${esc(c)}</span>
-        <span class="muted small">（命中 ${mem.index[c].length} 个重点概念）</span></div>
+        <span class="muted small">（命中 ${mem.index[c].length} 个重点概念 · 点击查看详情与 K 线）</span></div>
       <div>${mem.index[c].map((h) => `
         <span class="cd-hit-chip" title="榜单名次 ${esc(h.rk == null ? "—" : h.rk)}">${esc(h.b)}
           <span class="cd">#${esc(h.rk == null ? "—" : h.rk)}</span>
@@ -1395,93 +1634,15 @@
   }
 
   function sigKlineSvg(d) {
-    const dates = signalsData.dates || [];
-    const allBars = d.bars || [];
-    const bars = allBars.slice(-sigState.range);
-    if (bars.length < 2) return '<text x="450" y="215" text-anchor="middle" class="sig-axis-text">K线数据不足</text>';
-    const W = 900, H = 430, padL = 54, padR = 12, padT = 12, priceB = 300, volT = 322, volB = 386;
-    let lo = Infinity, hi = -Infinity;
-    bars.forEach((b) => {
-      lo = Math.min(lo, b[3]);
-      hi = Math.max(hi, b[2]);
-      [b[6], b[7], b[8], b[9]].forEach((m) => {
-        if (m != null && Number.isFinite(Number(m))) { lo = Math.min(lo, Number(m)); hi = Math.max(hi, Number(m)); }
-      });
+    const SD = sdModule();
+    if (!SD) return '<text x="450" y="215" text-anchor="middle" class="sig-axis-text">K线组件未加载</text>';
+    return SD.renderKlineSvg({
+      bars: d.bars || [],
+      dates: signalsData.dates || [],
+      range: sigState.range,
+      showMarks: true,
+      thresholds: ((signalsData.config || {}).thresholds) || { strong_buy: 20, buy: 10, sell: -10, strong_sell: -20 },
     });
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
-    const pad = Math.max((hi - lo) * 0.06, Math.max(Math.abs(hi), 1) * 0.01);
-    lo -= pad; hi += pad;
-    const n = bars.length;
-    const step = (W - padL - padR) / n;
-    const xAt = (i) => padL + (i + 0.5) * step;
-    const yAt = (v) => padT + (hi - Number(v)) / (hi - lo) * (priceB - padT);
-    let out = "";
-    for (let g = 0; g <= 4; g += 1) {
-      const val = hi - (hi - lo) * g / 4;
-      const y = yAt(val);
-      out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="sig-grid-line"/>`;
-      out += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="sig-axis-text">${val.toFixed(val >= 100 ? 1 : 2)}</text>`;
-    }
-    const maxV = Math.max(...bars.map((b) => Number(b[5]) || 0), 1e-9);
-    const bodyW = Math.max(1.4, Math.min(8, step * 0.62));
-    bars.forEach((b, i) => {
-      const o = b[1], h = b[2], l = b[3], c = b[4], v = b[5];
-      const up = c >= o;
-      const x = xAt(i);
-      const cls = up ? "sig-candle-up" : "sig-candle-down";
-      const yH = yAt(h), yL = yAt(l), yO = yAt(o), yC = yAt(c);
-      out += `<line x1="${x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yL.toFixed(1)}" class="sig-wick ${cls}"/>`;
-      const top = Math.min(yO, yC), bh = Math.max(1, Math.abs(yC - yO));
-      out += `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" class="${cls}"/>`;
-      const vh = (Number(v) || 0) / maxV * (volB - volT);
-      out += `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${(volB - vh).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${Math.max(0.5, vh).toFixed(1)}" class="sig-vol ${up ? "up" : "down"}"/>`;
-    });
-    const maDefs = [[6, "sig-ma5"], [7, "sig-ma10"], [8, "sig-ma20"], [9, "sig-ma60"]];
-    maDefs.forEach(([idx, cls]) => {
-      let seg = "";
-      const segs = [];
-      bars.forEach((b, i) => {
-        const val = b[idx];
-        if (val == null || !Number.isFinite(Number(val))) { if (seg) { segs.push(seg); seg = ""; } return; }
-        seg += `${seg ? "L" : "M"}${xAt(i).toFixed(1)},${yAt(val).toFixed(1)}`;
-      });
-      if (seg) segs.push(seg);
-      if (segs.length) out += `<path d="${segs.join(" ")}" class="${cls}"/>`;
-    });
-    const th = ((signalsData.config || {}).thresholds) || { strong_buy: 20, buy: 10, sell: -10, strong_sell: -20 };
-    const labOf = (b) => {
-      if (b[10] == null || b[11] == null) return 0;
-      const net = Number(b[10]) - Number(b[11]);
-      if (net >= th.strong_buy) return 2;
-      if (net >= th.buy) return 1;
-      if (net <= th.strong_sell) return -2;
-      if (net <= th.sell) return -1;
-      return 0;
-    };
-    let prevLab = labOf(bars[0]);
-    for (let i = 1; i < n; i += 1) {
-      const lab = labOf(bars[i]);
-      const x = xAt(i);
-      if (lab >= 1 && prevLab <= 0) {
-        const y = yAt(bars[i][3]) + 4;
-        out += `<polygon points="${(x - 4).toFixed(1)},${(y + 7).toFixed(1)} ${(x + 4).toFixed(1)},${(y + 7).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" class="sig-mark-buy"/>`;
-        out += `<text x="${x.toFixed(1)}" y="${(y + 18).toFixed(1)}" text-anchor="middle" class="sig-mark-text buy">B</text>`;
-      } else if (lab <= -1 && prevLab >= 0) {
-        const y = yAt(bars[i][2]) - 4;
-        out += `<polygon points="${(x - 4).toFixed(1)},${(y - 7).toFixed(1)} ${(x + 4).toFixed(1)},${(y - 7).toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}" class="sig-mark-sell"/>`;
-        out += `<text x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}" text-anchor="middle" class="sig-mark-text sell">S</text>`;
-      }
-      prevLab = lab;
-    }
-    const ticks = n <= 30 ? [0, n - 1] : [0, Math.floor((n - 1) / 4), Math.floor((n - 1) / 2), Math.floor(3 * (n - 1) / 4), n - 1];
-    ticks.forEach((i, k) => {
-      const dstr = dates[bars[i][0]];
-      if (!dstr) return;
-      const anchor = k === 0 ? "start" : k === ticks.length - 1 ? "end" : "middle";
-      out += `<text x="${xAt(i).toFixed(1)}" y="${H - 16}" text-anchor="${anchor}" class="sig-axis-text">${esc(dstr)}</text>`;
-    });
-    out += `<text x="${padL}" y="${volT - 7}" class="sig-axis-text">成交量(万股)</text>`;
-    return out;
   }
 
   function sigOwnRow(label, h, s) {
@@ -1993,7 +2154,7 @@
       const sellable = p.sellable_now || 0;
       const lockSub = p.unavailable_qty > 0 ? `<span class="cell-sub">当日买入锁定 ${Number(p.unavailable_qty).toLocaleString("zh-CN")}</span>` : "";
       const frozenSub = p.frozen_qty > 0 ? `<span class="cell-sub">挂单冻结 ${Number(p.frozen_qty).toLocaleString("zh-CN")}</span>` : "";
-      return `<tr>
+      return `<tr data-stock-detail="${esc(p.code)}" data-stock-name="${esc(p.name)}" title="点击查看 ${esc(p.name)} 详情与 K 线">
         <td><div class="stock-cell"><span class="nm">${esc(p.name)}</span><span class="cd">${esc(p.code)}</span> ${sigPoolTag(pool)}</div></td>
         <td class="num">${Number(p.qty).toLocaleString("zh-CN")}</td>
         <td class="num">${Number(sellable).toLocaleString("zh-CN")}${lockSub}</td>
@@ -2031,7 +2192,7 @@
       const fillTxt = o.status === "filled"
         ? `¥${fmt(o.fill_price, 3)} · ${esc(o.fill_date || "")}`
         : esc(o.reason || (o.status === "pending" ? "等待下一交易日撮合" : "—"));
-      return `<tr>
+      return `<tr data-stock-detail="${esc(o.code)}" data-stock-name="${esc(o.name || "")}" title="点击查看 ${esc(o.name || o.code)} 详情与 K 线">
         <td>${esc(o.submit_at || o.submit_date || "—")}</td>
         <td><span class="nm">${esc(o.name || "")}</span><span class="cd">${esc(o.code)}</span></td>
         <td>${sideTxt}</td>
@@ -2060,7 +2221,7 @@
       const sideTxt = t.side === "buy" ? '<span class="sig-badge sig-buy">买入</span>' : '<span class="sig-badge sig-sell">卖出</span>';
       const feeTitle = `佣金 ${fmt(t.commission, 2)} + 印花税 ${fmt(t.stamp, 2)} + 过户费 ${fmt(t.transfer, 2)}`;
       const tstamp = t.date ? `${t.date}${t.time && t.time.length >= 19 ? " " + t.time.slice(11) : ""}` : (t.time || "—");
-      return `<tr>
+      return `<tr data-stock-detail="${esc(t.code)}" data-stock-name="${esc(t.name || "")}" title="点击查看 ${esc(t.name || t.code)} 详情与 K 线">
         <td>${esc(tstamp)}</td>
         <td><span class="nm">${esc(t.name || "")}</span><span class="cd">${esc(t.code)}</span></td>
         <td>${sideTxt}</td>
@@ -2455,7 +2616,7 @@
       $("mon-scan-tbody").innerHTML = `<tr><td colspan="5"><div class="notice" style="margin:0">当前规则下没有命中：可调整「告警规则与阈值」里的开关/阈值，或勾选更多规则。</div></td></tr>`;
     } else {
       $("mon-scan-tbody").innerHTML = shown.map((x) => `
-        <tr>
+        <tr data-stock-detail="${esc(x.code)}" data-stock-name="${esc(x.name)}" title="点击查看 ${esc(x.name)} 详情与 K 线">
           <td><span class="mon-rule-tag r-${esc(x.rule)}">${esc(x.rule_label)}</span></td>
           <td class="sector-name">${esc(x.name)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(x.code)}</span>
             ${(x.src || []).map((s) => `<span class="mon-src">${esc(s)}</span>`).join("")}</td>
@@ -2472,10 +2633,10 @@
     const rows = (monState ? monState.watchlist : []).map((code) => {
       const c = monCand(code);
       if (!c) {
-        return `<tr><td class="sector-name">${esc(code)}</td><td colspan="4" class="muted small">不在当前候选池（观察池 109 只 + 涨停/跌停/炸板/放量异动），暂无快照数据</td>
+        return `<tr data-stock-detail="${esc(code)}" title="点击查看 ${esc(code)} 详情与 K 线"><td class="sector-name">${esc(code)}</td><td colspan="4" class="muted small">不在当前候选池（观察池 109 只 + 涨停/跌停/炸板/放量异动），暂无快照数据</td>
           <td><button class="btn ghost mon-remove" type="button" data-code="${esc(code)}">移除</button></td></tr>`;
       }
-      return `<tr>
+      return `<tr data-stock-detail="${esc(c.c)}" data-stock-name="${esc(c.n)}" title="点击查看 ${esc(c.n)} 详情与 K 线">
         <td class="sector-name">${esc(c.n)}<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:5px">${esc(c.c)}</span></td>
         <td class="num ${pctClass(c.pc)}">${fmtSignedPct(c.pc)}</td>
         <td>${monTierCell(c)}</td>
