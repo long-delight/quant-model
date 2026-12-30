@@ -146,11 +146,11 @@ CREATE TABLE IF NOT EXISTS concept_members (
 CREATE INDEX IF NOT EXISTS idx_concept_members_code ON concept_members (trade_date, code);
 CREATE INDEX IF NOT EXISTS idx_concept_members_board ON concept_members (trade_date, board_name, rank_in_board);
 
--- 概念板块完整成分股（v0.14：按板块名匹配的东财同名/近义概念成分；每板块全量，长期缓存按 TTL 刷新）
+-- 概念板块完整成分股（v0.14：按板块名匹配的腾讯同名/近义概念成分；每板块全量，长期缓存按 TTL 刷新）
 CREATE TABLE IF NOT EXISTS board_members (
     board_name TEXT NOT NULL,       -- 板块名（与 concept_daily.name / 前端板块表一致，通常为同花顺概念名）
-    em_code TEXT NOT NULL,          -- 东方财富概念板块代码（BKxxxx）
-    em_name TEXT,                   -- 东方财富概念板块名称（同名或近义映射来源）
+    src_code TEXT NOT NULL,         -- 来源概念板块代码（腾讯 pt...）
+    src_name TEXT,                  -- 来源概念板块名称（同名或近义映射来源）
     code TEXT NOT NULL,             -- 成分股代码（6 位）
     name TEXT,                      -- 成分股名称（抓取时）
     snapshot_date TEXT NOT NULL,    -- 成分快照对应的交易日（抓取时的数据日）
@@ -194,6 +194,13 @@ def connect(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    # 迁移：v0.14 早期草稿（未上线）board_members 用 em_code/em_name 列，且为纯缓存表 → 直接重建
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(board_members)").fetchall()]
+        if cols and "src_code" not in cols:
+            conn.execute("DROP TABLE board_members")
+    except sqlite3.OperationalError:
+        pass
     conn.executescript(SCHEMA)
     conn.commit()
 

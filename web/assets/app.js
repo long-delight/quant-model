@@ -427,17 +427,35 @@
     code = String(code == null ? "" : code).trim();
     if (!code) return;
     const SD = sdModule();
-    const info = SD ? SD.resolveInfo(DATA, code, nameHint) : {
+    let info = SD ? SD.resolveInfo(DATA, code, nameHint) : {
       code, name: nameHint || code, found: false, source: "", pool: "", board: "", etfCategory: null,
       close: null, pct: null, amount: null, turnover: null, score: null, rank: null,
       nFactors: null, flags: "", note: "",
     };
+    // 板块成分里的非打分池个股（科创板/北交所/ST 等）：数据包无基础信息时，用板块成分附带的腾讯快照兜底
+    if (!info.found) {
+      const bmD = bmData();
+      const ex = bmD && bmD.extra ? bmD.extra[String(code)] : null;
+      if (Array.isArray(ex) && (ex[0] || ex[1] != null)) {
+        info = Object.assign({}, info, {
+          found: true,
+          name: info.name || ex[0] || code,
+          source: "board_members",
+          note: "板块成分股（腾讯 qt 快照；非打分池无推荐分）",
+          close: ex[1] == null ? null : Number(ex[1]),
+          pct: ex[2] == null ? null : Number(ex[2]),
+          amount: ex[3] == null ? null : Number(ex[3]),
+          turnover: ex[4] == null ? null : Number(ex[4]),
+          board: info.board || ex[5] || "",
+        });
+      }
+    }
     sdState.seq += 1;
     const seq = sdState.seq;
     sdAbortKline();
     sdState.code = code;
 
-    const boardLabel = ({ main: "主板", chinext: "创业板", etf: "ETF" }[info.board] || info.board || "");
+    const boardLabel = ({ main: "主板", chinext: "创业板", etf: "ETF", star: "科创板", bj: "北交所" }[info.board] || info.board || "");
     const poolLabel = info.pool ? (POOL_LABEL[info.pool] || info.pool) : boardLabel;
     const typeSuffix = info.pool === "etf" && info.etfCategory ? (" / " + (STOCK_DETAIL_ETF[info.etfCategory] || info.etfCategory)) : "";
     $("modal-title").textContent = info.name ? `${info.name}（${code}）` : code;
@@ -764,8 +782,8 @@
     } else {
       const b = (data.boards || {})[name];
       if (!b) {
-        inner = `<div class="bm-state bm-empty"><b>暂无成分数据</b>：板块「${esc(name)}」暂未匹配到东方财富同名/近义概念（或尚未抓取到）。
-          <div class="muted small" style="margin-top:4px">成分按东财同名/近义概念映射；未匹配的同花顺概念不展示个股列表。每次刷新会按轮动排名分批补齐缺失/过期板块。</div></div>`;
+        inner = `<div class="bm-state bm-empty"><b>暂无成分数据</b>：板块「${esc(name)}」暂未匹配到腾讯同名/近义概念（或尚未抓取到）。
+          <div class="muted small" style="margin-top:4px">成分按腾讯概念（同名/近义映射）匹配；未匹配到腾讯概念的同花顺概念不展示个股列表。刷新时按轮动排名分批补齐缺失/过期板块。</div></div>`;
       } else {
         const rowsAll = BM.buildMembers(b.m || [], bmIndex());
         const sortKey = sectorState.memberSort.key;
@@ -799,7 +817,7 @@
         inner = `<div class="bm-panel" data-bm-board="${esc(name)}">
           <div class="bm-head">
             <div class="bm-title">${esc(name)} · 成分股 <b>${total}</b> 只<span class="muted small">（已显示 ${shown.length}/${total}）</span>${more ? `<button type="button" class="bm-top-more" data-bm-more="1" title="再显示 ${Math.min(BM.PAGE_SIZE, remain)} 只">展开更多 +${Math.min(BM.PAGE_SIZE, remain)}</button>` : ""}</div>
-            <div class="bm-src muted small">成分来源：东方财富${emLabel}（快照 ${esc(b.d || "—")}，与同花顺概念口径可能略有差异）；行情 / 推荐分为 ${esc(data.date || scoresData.date || "—")} 数据</div>
+            <div class="bm-src muted small">成分来源：腾讯${emLabel}（快照 ${esc(b.d || "—")}；按板块名匹配同名/近义腾讯概念，与同花顺概念口径可能略有差异）；行情 / 推荐分为 ${esc(data.date || scoresData.date || "—")} 数据</div>
           </div>
           <div class="bm-sort" role="group" aria-label="成分股排序（每个维度独立的从高到低 / 从低到高）">
             <span class="bm-sort-label">排序</span>${sortBtns}

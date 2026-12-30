@@ -227,8 +227,12 @@ def write_bundle(payload: dict, board_members: dict | None = None) -> dict:
 def build_web(conn: sqlite3.Connection) -> dict:
     payload = build_bundle(conn)
     from .board_members import build_board_members_payload
+    from .data import providers
 
     sectors = (payload.get("market") or {}).get("sectors") or {}
     board_names = [str(b.get("n")) for b in (sectors.get("boards") or []) if b.get("n")]
-    board_members = build_board_members_payload(conn, payload["meta"]["trade_date"], board_names)
+    # 非打分池成分股（科创板/北交所/ST）库内无当日行情，用腾讯 qt 快照补齐（失败静默降级）
+    board_members = build_board_members_payload(
+        conn, payload["meta"]["trade_date"], board_names, quotes_fetcher=providers.fetch_tencent_quotes
+    )
     return write_bundle(payload, board_members)

@@ -2,16 +2,19 @@
 
 背景：
 - 现有 `concept_members` 只抓「重点概念」同花顺成分页前 2 页（20 只/板块），用于梯队/老龙；
-  板块表（Tab2）里的 300+ 个概念没有完整成分清单，无法“点击板块展开全部个股”。
+  板块表（Tab2）里的 380+ 个概念没有完整成分清单，无法“点击板块展开全部个股”。
 - 同花顺概念详情页每页仅 10 只且匿名访问易被限流（387 个板块约需 7000+ 次请求），不适合全量抓取。
-- 改为：用板块名称（通常是同花顺概念名）匹配东方财富概念板块（同名/去后缀/近义别名），
-  每个东财概念 1~3 次请求即可拿到全部成分（push2 clist，100 只/页）。
+- 东方财富 push2 在本项目 GitHub Actions（海外 runner）上大量返回 502，不稳定。
+- 改用**腾讯概念板块**（`proxy.finance.qq.com`，与日线主源同域、国内外均可稳定访问）：
+  概念列表 `rank/pt/getRank?board_type=gn`（约 800+ 个，200/页），
+  板块成分 `rank/hs/getBoardRankList?board_code=pt...`（200 只/页，按 `data.total` 翻页）。
+  按板块名称匹配腾讯同名概念（归一化 / 词根）或人工确认的近义别名，每个板块 1~8 次请求取全量成分。
 
 诚实约束（页面同步标注）：
-- 成分来自东方财富概念板块，与同花顺概念口径可能略有差异（因此记录匹配来源 em_name 与匹配方式）；
-- 匹配不到同名/近义东财概念的同花顺概念（如同花顺自有指数）没有成分数据，页面明确提示「暂无成分数据」；
-- 成分变动较慢，按 TTL（默认 7 天）缓存；每次刷新只补抓过期/缺失且按轮动排名优先的至多 N 个板块
-  （push2 在共享出口 IP 上易限流）；单板块失败保留旧缓存，下次刷新自动重试；
+- 成分来自腾讯概念板块，与同花顺概念口径可能略有差异（因此记录匹配来源 src_name 与匹配方式）；
+- 匹配不到同名/近义腾讯概念的同花顺概念没有成分数据，页面明确提示「暂无成分数据」；
+- 成分变动较慢，按 TTL（默认 7 天）缓存；每次刷新只补抓缺失/过期且按轮动排名优先的板块，
+  单次抓取有时间上限（默认 300 秒）；单板块失败保留旧缓存，下次刷新自动重试；
 - 成分只做展示/排序（推荐分、涨跌幅、成交额、换手率、最新价均来自库内当日行情与打分），不构成推荐。
 """
 from __future__ import annotations
@@ -30,56 +33,63 @@ from .timeutil import now_str, today_bj
 
 Progress = Callable[[str], None]
 
-TTL_DAYS = 7            # 成分缓存有效期（自然日）
-DEFAULT_MAX_PER_RUN = 0  # 每次刷新最多抓取的板块数（0=不限，由 MAX_RUN_SECONDS 兜底；首次刷新尽量一次补齐）
-REQUESTS_PER_BOARD_HARD_CAP = 60  # 仅防御：超大板块分页上限（100 只/页 → 6000 只）
-REQUEST_DELAY = 0.5     # 板块间礼貌间隔（秒）
-REQUEST_JITTER = 0.2    # 随机抖动上限（秒）
-MAX_RUN_SECONDS = 300   # 单次刷新用于抓取成分的时间上限（秒）；超时后停止，剩余板块下次续抓
-MAX_CONSECUTIVE_FAILS = 5  # 连续失败达到阈值视为被限流，提前结束本次抓取（下次续跑）
+TTL_DAYS = 7             # 成分缓存有效期（自然日）
+DEFAULT_MAX_PER_RUN = 0  # 每次刷新最多抓取的板块数（0=不限，由 MAX_RUN_SECONDS 兜底）
+REQUEST_DELAY = 0.2      # 板块间礼貌间隔（秒；腾讯接口与日线主源同域，稳定性好）
+REQUEST_JITTER = 0.1     # 随机抖动上限（秒）
+MAX_RUN_SECONDS = 300    # 单次刷新用于抓取成分的时间上限（秒）；超时后停止，剩余板块下次续抓
+MAX_CONSECUTIVE_FAILS = 5  # 连续失败达到阈值视为异常/限流，提前结束本次抓取（下次续跑）
 
-SOURCE_LABEL = "东方财富概念板块成分（push2 clist；按板块名匹配同名/近义东财概念，全量成分）"
+SOURCE_LABEL = "腾讯概念板块成分（proxy.finance.qq.com getBoardRankList；按板块名匹配同名/近义腾讯概念，全量成分）"
 
-# 同花顺概念名 -> 东方财富概念名（近义/别名映射，仅收录人工确认的同义命名；键会做归一化比较）
+# 同花顺概念名 -> 腾讯概念名（近义/别名映射，仅收录人工确认的同义命名；键会做归一化比较）
 BOARD_ALIASES: dict[str, str] = {
-    "跨境支付(CIPS)": "跨境支付",
-    "一体化压铸": "汽车一体化压铸",
-    "央企国企改革": "央国企改革",
-    "国企改革": "央国企改革",
-    "上海国企改革": "沪企改革",
-    "新能源汽车": "新能源车",
-    "风电": "风能",
-    "核电": "核能核电",
-    "无人驾驶": "智能驾驶",
-    "上海自贸区": "上海自贸",
-    "海南自贸区": "海南自贸",
-    "化债概念(AMC概念)": "化债(AMC)概念",
+    "金属钴": "钴概念",
+    "金属镍": "镍概念",
+    "金属铜": "铜概念",
+    "同花顺中特估100": "中特估",
+    "央企国企改革": "国企改革",
+    "深圳国企改革": "深圳国资改革",
+    "上海国企改革": "上海国资改革",
+    "一体化压铸": "汽车压铸一体化",
+    "云办公": "远程办公",
+    "鸿蒙概念": "华为鸿蒙",
+    "NMN概念": "长寿药NMN",
     "国产航母": "航母概念",
-    "免税店": "免税概念",
-    "可降解塑料": "降解塑料",
-    "人民币贬值受益": "贬值受益",
+    "参股银行": "银行概念",
+    "新能源汽车": "新能源车",
     "阿里巴巴概念": "阿里概念",
     "新型烟草(电子烟)": "电子烟",
+    "网红经济": "网红直播",
     "水利": "水利建设",
-    "京津冀一体化": "京津冀",
-    "装配式建筑": "装配建筑",
-    "短剧游戏": "短剧互动游戏",
-    "股权转让(并购重组)": "股权转让",
-    "国家大基金持股": "大基金持股",
-    "注册制次新股": "次新股",
-    "新股与次新股": "次新股",
-    "科创次新股": "次新股",
-    "摘帽": "近期摘帽",
-    "ST板块": "ST股",
-    "毫米波雷达": "毫米波概念",
-    "中芯国际概念": "中芯概念",
-    "华为海思概念股": "华为海思",
-    "MR(混合现实)": "混合现实",
-    "共封装光学(CPO)": "CPO概念",
-    "细胞免疫治疗": "免疫治疗",
-    "露营经济": "户外露营",
-    "冰雪产业": "冰雪经济",
-    "知识产权保护": "知识产权",
+    "露营经济": "户外用品(露营)",
+    "有机硅概念": "有机硅类",
+    "冰雪产业": "冰雪概念",
+    "空气能热泵": "热泵",
+    "生物质能发电": "生物质能",
+    "星闪概念": "华为星闪概念",
+    "高压快充": "快充概念",
+    "脑机接口": "脑科学(脑机接口)",
+    "手机游戏": "手游概念",
+    "消费电子概念": "消费电子产业",
+    "液冷服务器": "液冷概念",
+    "东数西算(算力)": "东数西算/算力",
+    "短剧游戏": "短剧/互动游戏",
+    "新型城镇化": "新型城镇化建设",
+    "PET铜箔": "复合集流体(PET铜箔)",
+    "HJT电池": "HJT/HIT电池",
+    "铜缆高速连接": "铜缆高速连接器",
+    "MR(混合现实)": "MR头显",
+    "共封装光学(CPO)": "共封装光模块(CPO)",
+    "染料": "分散染料",
+    "PPP概念": "PPP模式",
+    "玻璃基板": "玻璃基板封装",
+    "光伏建筑一体化": "BIPV概念(光伏建筑一体化)",
+    "注册制次新股": "新股与次新股",
+    "蚂蚁集团概念": "蚂蚁金服概念",
+    "卫星导航": "北斗导航",
+    "雅下水电概念": "雅鲁藏布江水电站",
+    "消毒剂": "消毒液",
 }
 
 
@@ -121,20 +131,20 @@ _ALIAS_NORM: dict[str, str] = {normalize_board_name(k): v for k, v in BOARD_ALIA
 
 
 class BoardMatcher:
-    """按名称把板块（同花顺概念）匹配到东财概念板块。"""
+    """按名称把板块（同花顺概念）匹配到腾讯概念板块。"""
 
-    def __init__(self, em_boards: list[dict]):
-        self.em_rows: list[dict] = []
+    def __init__(self, src_boards: list[dict]):
+        self.src_rows: list[dict] = []
         self.by_norm: dict[str, dict] = {}
         self.by_base: dict[str, dict] = {}
         self.by_code: dict[str, dict] = {}
-        for row in em_boards or []:
+        for row in src_boards or []:
             code = str(row.get("code") or row.get("f12") or "").strip()
             name = str(row.get("name") or row.get("f14") or "").strip()
             if not code or not name:
                 continue
             item = {"code": code, "name": name}
-            self.em_rows.append(item)
+            self.src_rows.append(item)
             self.by_code.setdefault(code, item)
             n = normalize_board_name(name)
             if n:
@@ -156,24 +166,24 @@ class BoardMatcher:
 
     def match(self, name: str, board_code: str | None = None) -> dict | None:
         """返回 {"code","name","via"} 或 None。via ∈ code/exact/alias/base。"""
-        code = str(board_code or "").strip().upper()
-        if re.fullmatch(r"BK\d+", code) and code in self.by_code:
-            em = self.by_code[code]
-            return {"code": em["code"], "name": em["name"], "via": "code"}
+        code = str(board_code or "").strip()
+        if re.fullmatch(r"pt[0-9A-Za-z]+", code) and code in self.by_code:
+            src = self.by_code[code]
+            return {"code": src["code"], "name": src["name"], "via": "code"}
         n = normalize_board_name(name)
         if not n:
             return None
         if n in self.by_norm:
-            em = self.by_norm[n]
-            return {"code": em["code"], "name": em["name"], "via": "exact"}
+            src = self.by_norm[n]
+            return {"code": src["code"], "name": src["name"], "via": "exact"}
         alias = _ALIAS_NORM.get(n)
         if alias:
-            em = self._lookup_name(alias)
-            if em:
-                return {"code": em["code"], "name": em["name"], "via": "alias"}
-        em = self._lookup_name(name)
-        if em:
-            return {"code": em["code"], "name": em["name"], "via": "base"}
+            src = self._lookup_name(alias)
+            if src:
+                return {"code": src["code"], "name": src["name"], "via": "alias"}
+        src = self._lookup_name(name)
+        if src:
+            return {"code": src["code"], "name": src["name"], "via": "base"}
         return None
 
 
@@ -189,7 +199,7 @@ def _load_summary(conn: sqlite3.Connection) -> dict:
 
 
 def _board_list(conn: sqlite3.Connection, trade_date: str) -> list[dict]:
-    """当日概念板块（按轮动排名升序，靠前优先抓取；含东财降级源的 board_code 时可直接用代码匹配）。"""
+    """当日概念板块（按轮动排名升序，靠前优先抓取；含来源 board_code 时可直接用代码匹配）。"""
     try:
         rows = conn.execute(
             "SELECT name, board_code FROM concept_daily WHERE trade_date=? "
@@ -202,17 +212,17 @@ def _board_list(conn: sqlite3.Connection, trade_date: str) -> list[dict]:
 
 
 def _freshness(conn: sqlite3.Connection) -> dict[tuple[str, str], dict]:
-    """各板块现有成分缓存的 (板块, 东财代码) -> {date, n}。"""
+    """各板块现有成分缓存的 (板块, 来源板块代码) -> {date, n}。"""
     out: dict[tuple[str, str], dict] = {}
     try:
         rows = conn.execute(
-            "SELECT board_name, em_code, MAX(snapshot_date) AS d, COUNT(*) AS n "
-            "FROM board_members GROUP BY board_name, em_code"
+            "SELECT board_name, src_code, MAX(snapshot_date) AS d, COUNT(*) AS n "
+            "FROM board_members GROUP BY board_name, src_code"
         ).fetchall()
     except sqlite3.OperationalError:
         return out
     for r in rows:
-        out[(str(r["board_name"]), str(r["em_code"]))] = {"date": str(r["d"] or ""), "n": int(r["n"] or 0)}
+        out[(str(r["board_name"]), str(r["src_code"]))] = {"date": str(r["d"] or ""), "n": int(r["n"] or 0)}
     return out
 
 
@@ -246,12 +256,12 @@ def refresh_board_members(
     max_seconds: float = MAX_RUN_SECONDS,
     progress: Progress = _noop,
 ) -> dict:
-    """分批抓取/刷新板块完整成分（东财同名概念），写入 board_members 并返回摘要。
+    """抓取/刷新板块完整成分（腾讯同名概念），写入 board_members 并返回摘要。
 
     - 仅抓取「缺失或超过 TTL」的板块，按轮动排名优先；max_boards=None 用默认值（0=不限制），<=0 不限制；
-    - 单板块失败保留旧缓存并记录，不中断其他板块；连续失败 ≥ MAX_CONSECUTIVE_FAILS 提前结束（疑似限流）；
+    - 单板块失败保留旧缓存并记录，不中断其他板块；连续失败 ≥ MAX_CONSECUTIVE_FAILS 提前结束（疑似限流/异常）；
     - 单次抓取超过 max_seconds（默认 300s）提前结束，剩余板块下次刷新续抓；
-    - 东财板块列表不可用时保留旧缓存，摘要 available 反映库内是否仍有可用成分。
+    - 腾讯概念列表不可用时保留旧缓存，摘要 available 反映库内是否仍有可用成分。
     """
     started = time.time()
     trade_date = (
@@ -291,17 +301,17 @@ def refresh_board_members(
         }
 
     try:
-        em_df = providers.fetch_concept_boards_em()
+        src_raw = providers.fetch_qq_concept_boards()
     except Exception as exc:  # noqa: BLE001
         tot = _totals()
         summary = {
             "updated_at": now,
             "trade_date": trade_date,
             "available": bool(tot["boards"]),
-            "source": "eastmoney_concept_cons",
+            "source": "tencent_concept_cons",
             "source_label": SOURCE_LABEL,
             "boards_total": len(boards),
-            "reason": "东财概念板块列表不可用（保留已有成分缓存，下次刷新重试）",
+            "reason": "腾讯概念板块列表不可用（保留已有成分缓存，下次刷新重试）",
             "error": f"{type(exc).__name__}: {exc}"[:200],
             "fetched_ok": 0,
             "fetched_failed": 0,
@@ -312,15 +322,10 @@ def refresh_board_members(
         }
         store.set_meta(conn, "board_members_summary", summary)
         conn.commit()
-        progress(f"      东财概念板块列表不可用，保留已有成分缓存：{summary['error'][:100]}")
+        progress(f"      腾讯概念板块列表不可用，保留已有成分缓存：{summary['error'][:100]}")
         return summary
 
-    em_rows: list[dict] = []
-    if hasattr(em_df, "to_dict"):
-        for rec in em_df.to_dict("records"):
-            em_rows.append({"code": rec.get("f12") or rec.get("code"), "name": rec.get("f14") or rec.get("name")})
-    matcher = BoardMatcher(em_rows)
-
+    matcher = BoardMatcher(src_raw)
     matched: list[dict] = []
     unmatched: list[str] = []
     via_counts: dict[str, int] = {}
@@ -330,12 +335,12 @@ def refresh_board_members(
             unmatched.append(b["n"])
             continue
         via_counts[m["via"]] = via_counts.get(m["via"], 0) + 1
-        matched.append({"n": b["n"], "em_code": m["code"], "em_name": m["name"], "via": m["via"]})
+        matched.append({"n": b["n"], "src_code": m["code"], "src_name": m["name"], "via": m["via"]})
 
     fresh_boards: list[str] = []
     targets: list[dict] = []
     for m in matched:
-        entry = existing.get((m["n"], m["em_code"]))
+        entry = existing.get((m["n"], m["src_code"]))
         if not force and _is_fresh(entry, today_d, ttl_days):
             fresh_boards.append(m["n"])
         else:
@@ -351,7 +356,7 @@ def refresh_board_members(
     stopped = ""
     if targets:
         progress(
-            f"      板块成分：待抓 {len(targets)} 个（已匹配东财概念 {len(matched)} 个、未匹配 {len(unmatched)} 个、"
+            f"      板块成分：待抓 {len(targets)} 个（已匹配腾讯概念 {len(matched)} 个、未匹配 {len(unmatched)} 个、"
             f"缓存仍有效 {len(fresh_boards)} 个）"
         )
     for i, t in enumerate(targets):
@@ -366,14 +371,14 @@ def refresh_board_members(
             if wait > 0:
                 time.sleep(wait)
         try:
-            items = providers.fetch_em_board_cons(t["em_code"])
+            items = providers.fetch_qq_board_cons(t["src_code"])
         except Exception as exc:  # noqa: BLE001
             kind = getattr(exc, "kind", "") or ("network" if isinstance(exc, TimeoutError) else "provider")
             failed.append(
                 {
                     "board": t["n"],
-                    "em": t["em_name"],
-                    "em_code": t["em_code"],
+                    "src": t["src_name"],
+                    "src_code": t["src_code"],
                     "kind": str(kind),
                     "error": f"{type(exc).__name__}: {exc}"[:160],
                 }
@@ -383,7 +388,7 @@ def refresh_board_members(
             if consec >= MAX_CONSECUTIVE_FAILS:
                 aborted = True
                 stopped = "rate_limit"
-                progress(f"      连续 {consec} 个板块失败（疑似限流），本次提前结束，剩余板块下次刷新续抓")
+                progress(f"      连续 {consec} 个板块失败（疑似异常/限流），本次提前结束，剩余板块下次刷新续抓")
                 break
             continue
         consec = 0
@@ -391,31 +396,31 @@ def refresh_board_members(
             failed.append(
                 {
                     "board": t["n"],
-                    "em": t["em_name"],
-                    "em_code": t["em_code"],
+                    "src": t["src_name"],
+                    "src_code": t["src_code"],
                     "kind": "no_data",
-                    "error": "东财返回成分空列表",
+                    "error": "腾讯返回成分空列表",
                 }
             )
             continue
         conn.execute("DELETE FROM board_members WHERE board_name=?", (t["n"],))
         conn.executemany(
             "INSERT OR REPLACE INTO board_members "
-            "(board_name, em_code, em_name, code, name, snapshot_date, updated_at) VALUES (?,?,?,?,?,?,?)",
-            [(t["n"], t["em_code"], t["em_name"], it["code"], it.get("name"), trade_date, now) for it in items],
+            "(board_name, src_code, src_name, code, name, snapshot_date, updated_at) VALUES (?,?,?,?,?,?,?)",
+            [(t["n"], t["src_code"], t["src_name"], it["code"], it.get("name"), trade_date, now) for it in items],
         )
         conn.commit()
         ok += 1
-        progress(f"      {t['n']}: 成分 {len(items)} 只（东财「{t['em_name']}」，匹配方式 {t['via']}）")
+        progress(f"      {t['n']}: 成分 {len(items)} 只（腾讯「{t['src_name']}」，匹配方式 {t['via']}）")
 
     tot = _totals()
     after = _freshness(conn)
-    pending = [m["n"] for m in matched if not _is_fresh(after.get((m["n"], m["em_code"])), today_d, ttl_days)]
+    pending = [m["n"] for m in matched if not _is_fresh(after.get((m["n"], m["src_code"])), today_d, ttl_days)]
     summary = {
         "updated_at": now,
         "trade_date": trade_date,
         "available": bool(tot["boards"]),
-        "source": "eastmoney_concept_cons",
+        "source": "tencent_concept_cons",
         "source_label": SOURCE_LABEL,
         "boards_total": len(boards),
         "mapped_boards": len(matched),
@@ -453,13 +458,16 @@ def build_board_members_payload(
     conn: sqlite3.Connection,
     trade_date: str | None = None,
     board_names: list[str] | None = None,
+    quotes_fetcher: Callable[[list[str]], dict] | None = None,
 ) -> dict:
     """导出前端懒加载的板块成分数据（web/data/board_members.js 的 window.QUANT_BOARD_MEMBERS）。
 
     结构：
-      {date, snapshot, src, boards: {板块名: {c: 东财代码, e: 东财名称, d: 快照日, m: [成分代码...]}},
+      {date, snapshot, src, boards: {板块名: {c: 来源板块代码, e: 来源概念名, d: 快照日, m: [成分代码...]}},
        extra: {代码: [名称, 收盘, 涨跌幅, 成交额亿, 换手率%, 市场]}, meta: {...}}
-    打分池内个股的行情/推荐分直接复用 bundle 的 scores.stocks（不重复导出）；extra 仅收录不在打分池的成分股。
+    打分池内个股的行情/推荐分直接复用 bundle 的 scores.stocks（不重复导出）；extra 仅收录不在打分池的成分股
+    （科创板/北交所/ST 等，库内 securities 无当日行情）；quotes_fetcher 传入时用它（如腾讯 qt 快照）
+    补齐这些个股的最新价/涨跌幅/成交额/换手率，失败静默降级为空字段。
     """
     try:
         trade_date = (
@@ -478,7 +486,7 @@ def build_board_members_payload(
         return {
             "date": None,
             "snapshot": None,
-            "src": "eastmoney_concept_cons",
+            "src": "tencent_concept_cons",
             "boards": {},
             "extra": {},
             "meta": {"boards": 0, "stocks": 0, "rows": 0, "extra": 0, "board_names_total": 0},
@@ -499,7 +507,7 @@ def build_board_members_payload(
     rows: list[sqlite3.Row] = []
     try:
         rows = conn.execute(
-            "SELECT board_name, em_code, em_name, code, snapshot_date FROM board_members"
+            "SELECT board_name, src_code, src_name, code, snapshot_date FROM board_members"
         ).fetchall()
     except sqlite3.OperationalError:
         rows = []
@@ -512,8 +520,8 @@ def build_board_members_payload(
         item = by_board.get(b)
         if item is None:
             item = {
-                "c": str(r["em_code"] or ""),
-                "e": str(r["em_name"] or ""),
+                "c": str(r["src_code"] or ""),
+                "e": str(r["src_name"] or ""),
                 "d": str(r["snapshot_date"] or ""),
                 "m": [],
             }
@@ -557,12 +565,35 @@ def build_board_members_payload(
                 (str(s["board"]) if s["board"] else None),
             ]
 
+    if quotes_fetcher is not None and extra:
+        need = [c for c, arr in extra.items() if arr[1] is None or arr[2] is None]
+        if need:
+            try:
+                quotes = quotes_fetcher(need) or {}
+            except Exception:  # noqa: BLE001 - 行情补充失败不影响板块成分导出
+                quotes = {}
+            for c in need:
+                q = quotes.get(c)
+                if not isinstance(q, dict):
+                    continue
+                arr = extra[c]
+                if arr[0] is None and q.get("name"):
+                    arr[0] = str(q["name"])
+                if arr[1] is None and q.get("close") is not None:
+                    arr[1] = _f(q["close"], 2)
+                if arr[2] is None and q.get("pct") is not None:
+                    arr[2] = _f(q["pct"], 2)
+                if arr[3] is None and q.get("amount") is not None:
+                    arr[3] = _f(q["amount"], 2)
+                if arr[4] is None and q.get("turnover") is not None:
+                    arr[4] = _f(q["turnover"], 2)
+
     boards_sorted = {k: by_board[k] for k in sorted(by_board, key=lambda x: order[x])}
     snapshots = [item["d"] for item in boards_sorted.values() if item.get("d")]
     return {
         "date": trade_date,
         "snapshot": max(snapshots) if snapshots else None,
-        "src": "eastmoney_concept_cons",
+        "src": "tencent_concept_cons",
         "boards": boards_sorted,
         "extra": extra,
         "meta": {

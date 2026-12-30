@@ -569,110 +569,245 @@ def fetch_concept_boards_em() -> pd.DataFrame:
     return df
 
 
-def _em_clist_diff(payload: Any) -> tuple[int, list[dict]]:
-    """东财 clist 返回体 -> (total, diff 列表)。diff 兼容 list / dict 两种形态。"""
-    data = (payload or {}).get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict):
-        return 0, []
-    diff = data.get("diff") or []
-    if isinstance(diff, dict):
-        diff = list(diff.values())
-    if not isinstance(diff, list):
-        return 0, []
+QQ_BOARD_LIST_URL = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank"
+QQ_BOARD_CONS_URL = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
+QQ_BOARD_PAGE_SIZE = 200  # 腾讯板块榜单接口单次最大 200（超过报“count too large”）
+
+
+def _qq_json_get(session: requests.Session, url: str, params: dict, timeout: float = 15.0) -> dict:
+    """请求腾讯行情榜单类接口并返回 data 字段（统一错误分类：network / blocked / http / provider）。"""
     try:
-        total = int(data.get("total") or 0)
-    except (TypeError, ValueError):
-        total = 0
-    return total, diff
+        resp = session.get(url, params=params, headers={"Referer": "https://gu.qq.com/"}, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ProviderError(f"腾讯板块接口请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+    if resp.status_code in (403, 429):
+        raise ProviderError(f"腾讯板块接口 HTTP {resp.status_code}（限流）", kind="blocked")
+    if resp.status_code != 200:
+        raise ProviderError(f"腾讯板块接口 HTTP {resp.status_code}", kind="http")
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise ProviderError("腾讯板块接口返回非 JSON", kind="parse_empty") from exc
+    if not isinstance(payload, dict):
+        raise ProviderError("腾讯板块接口返回格式异常", kind="parse_empty")
+    code = payload.get("code")
+    if code != 0:
+        msg = str(payload.get("msg") or "")[:120]
+        kind = "blocked" if any(k in msg for k in ("频繁", "限制", "拒绝")) else "provider"
+        raise ProviderError(f"腾讯板块接口错误 code={code}: {msg}", kind=kind)
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ProviderError("腾讯板块接口 data 为空", kind="parse_empty")
+    return data
 
 
-def fetch_em_board_cons(
+def fetch_qq_concept_boards(page_size: int = QQ_BOARD_PAGE_SIZE, *, tries: int = 3) -> list[dict]:
+    """腾讯概念板块列表（board_type=gn，约 800+ 个，分页 200/页）；返回 [{"code","name"}]。
+
+    说明：腾讯 proxy.finance.qq.com 与本项目日线主源同域，国内外均可访问且稳定；
+    东方财富 push2 在 GitHub Actions 海外 runner 上大量返回 502，故板块成分改用腾讯。
+    """
+    session = _session()
+    pz = max(1, min(QQ_BOARD_PAGE_SIZE, int(page_size or QQ_BOARD_PAGE_SIZE)))
+    out: list[dict] = []
+    seen: set[str] = set()
+    offset = 0
+    total = 0
+    for _ in range(20):
+        params = {
+            "board_type": "gn",
+            "sort_type": "priceRatio",
+            "direct": "down",
+            "offset": offset,
+            "count": pz,
+        }
+        data = _retry(lambda p=params: _qq_json_get(session, QQ_BOARD_LIST_URL, p), tries=tries, base_delay=1.5, jitter=0.5)
+        rows = data.get("rank_list") or []
+        try:
+            total = int(data.get("total") or total or 0)
+        except (TypeError, ValueError):
+            total = total or 0
+        if not rows:
+            break
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not code or not name or code in seen:
+                continue
+            seen.add(code)
+            out.append({"code": code, "name": name})
+        if total and len(out) >= total:
+            break
+        if len(rows) < pz:
+            break
+        offset += pz
+        time.sleep(0.25)
+    if not out:
+        raise ProviderError("腾讯概念板块列表为空", kind="parse_empty")
+    return out
+
+
+def fetch_qq_board_cons(
     board_code: str,
     *,
-    page_size: int = 100,
-    max_pages: int = 80,
+    page_size: int = QQ_BOARD_PAGE_SIZE,
+    max_pages: int = 40,
     tries: int = 3,
 ) -> list[dict]:
-    """东方财富概念板块全部成分股（push2 clist 直连，按页拉取）。
+    """腾讯概念板块全部成分股（getBoardRankList，200 只/页，按 data.total 翻页）。
 
-    board_code 形如 BK0883（东财概念板块代码）；fields 只取 f12 代码 / f14 名称。
-    返回按接口顺序（默认涨跌幅降序）的 [{"code","name"}, ...]，按代码去重。
-    注意：push2 在共享出口 IP 上容易被限流，调用方需控制节奏并做失败降级。
+    board_code 形如 pt02061321；返回 [{"code": 6 位代码, "name": 名称}]（按接口顺序、去重）。
+    若首页 rank_list 为空视为该板块无成分（parse_empty，不重试）；后续页失败保留已取到的成分。
     """
     code = str(board_code or "").strip()
-    if not re.fullmatch(r"BK\d+", code):
-        raise ProviderError(f"东财概念板块代码非法: {board_code!r}", kind="parse_empty")
+    if not re.fullmatch(r"pt[0-9A-Za-z]+", code):
+        raise ProviderError(f"腾讯概念板块代码非法: {board_code!r}", kind="parse_empty")
     session = _session()
+    pz = max(1, min(QQ_BOARD_PAGE_SIZE, int(page_size or QQ_BOARD_PAGE_SIZE)))
     out: list[dict] = []
     seen: set[str] = set()
     total = 0
-    page = 1
-    pz = max(1, min(200, int(page_size or 100)))
-    while page <= max(1, int(max_pages)):
+    offset = 0
+    for page in range(max(1, int(max_pages))):
         params = {
-            "pn": page,
-            "pz": pz,
-            "po": 1,
-            "np": 1,
-            "ut": "b2884a393a59ad64002292a3e90d46a5",
-            "fltt": 2,
-            "invt": 2,
-            "fid": "f3",
-            "fs": f"b:{code}",
-            "fields": "f12,f14",
-            "rt": "52975239",
+            "board_code": code,
+            "sort_type": "priceRatio",
+            "direct": "down",
+            "offset": offset,
+            "count": pz,
         }
-
-        def _call(p=params):
-            try:
-                resp = session.get(
-                    "https://push2.eastmoney.com/api/qt/clist/get",
-                    params=p,
-                    headers={"Referer": "https://quote.eastmoney.com/"},
-                    timeout=15,
-                )
-            except requests.RequestException as exc:
-                raise ProviderError(f"东财板块成分请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
-            if resp.status_code in (403, 429):
-                raise ProviderError(f"东财板块成分 HTTP {resp.status_code}（限流）", kind="blocked")
-            if resp.status_code != 200:
-                raise ProviderError(f"东财板块成分 HTTP {resp.status_code}", kind="http")
-            try:
-                payload = resp.json()
-            except ValueError as exc:
-                raise ProviderError("东财板块成分返回非 JSON（可能被限流）", kind="blocked") from exc
-            return _em_clist_diff(payload)
-
         try:
-            page_total, diff = _retry(_call, tries=tries, base_delay=2.0, jitter=1.0)
-        except ProviderError as exc:
-            if page == 1:
+            data = _retry(lambda p=params: _qq_json_get(session, QQ_BOARD_CONS_URL, p), tries=tries, base_delay=1.5, jitter=0.5)
+        except ProviderError:
+            if page == 0:
                 raise
-            # 后续页失败：保留已取到的成分，由调用方按“部分成功”处理
-            _ = exc
             break
-        if page == 1:
-            if not diff:
-                raise ProviderError(f"东财概念 {code} 成分为空（板块不存在或被限流）", kind="parse_empty")
-            total = page_total
-        if not diff:
+        rows = data.get("rank_list") or []
+        try:
+            total = int(data.get("total") or total or 0)
+        except (TypeError, ValueError):
+            total = total or 0
+        if not rows:
+            if page == 0:
+                raise ProviderError(f"腾讯概念 {code} 成分为空", kind="parse_empty")
             break
-        for item in diff:
+        for item in rows:
             if not isinstance(item, dict):
                 continue
-            c = str(item.get("f12") or "").strip()
-            if not re.fullmatch(r"\d{6}", c) or c in seen:
+            raw_code = str(item.get("code") or "").strip().lower()
+            m = re.search(r"(\d{6})$", raw_code)
+            if not m:
                 continue
-            seen.add(c)
-            name = str(item.get("f14") or "").strip() or None
-            out.append({"code": c, "name": name})
+            c6 = m.group(1)
+            if c6 in seen:
+                continue
+            seen.add(c6)
+            name = str(item.get("name") or "").strip() or None
+            out.append({"code": c6, "name": name})
         if total and len(out) >= total:
             break
-        if len(diff) < pz:
+        if len(rows) < pz:
             break
-        page += 1
-        if page <= max_pages:
-            time.sleep(0.35)
+        offset += pz
+        if page + 1 < max_pages:
+            time.sleep(0.2)
+    return out
+
+
+QQ_QUOTE_URL = "https://qt.gtimg.cn/q="
+
+
+def qq_quote_symbol(code: str) -> str:
+    """6 位代码 -> 腾讯行情前缀代码（sh/sz/bj）。"""
+    c = str(code or "").strip().zfill(6)
+    if c.startswith(("4", "8")) or c.startswith("92"):
+        return "bj" + c
+    if c.startswith(("6", "9", "5")):
+        return "sh" + c
+    return "sz" + c
+
+
+def parse_qq_quotes(text: str) -> dict[str, dict]:
+    """解析腾讯 qt 行情文本 v_sh600000="1~浦发银行~600000~..."; 返回 代码 -> 行情。"""
+    out: dict[str, dict] = {}
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or "=" not in line:
+            continue
+        _, val = line.split("=", 1)
+        parts = val.strip().rstrip(";").strip('"').split("~")
+        if len(parts) < 39:
+            continue
+        code = str(parts[2] or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            continue
+
+        def _num(idx: int):
+            try:
+                v = parts[idx].strip()
+                if v in ("", "-", "--"):
+                    return None
+                f = float(v)
+                return f if f == f else None
+            except (ValueError, IndexError, TypeError):
+                return None
+
+        close = _num(3)
+        pct = _num(32)
+        amount_wan = _num(37)
+        turnover = _num(38)
+        out[code] = {
+            "name": (parts[1] or "").strip() or None,
+            "close": None if close is None or close <= 0 else round(close, 2),
+            "pct": None if pct is None else round(pct, 2),
+            "amount": None if amount_wan is None else round(amount_wan / 10000.0, 2),
+            "turnover": None if turnover is None else round(turnover, 2),
+        }
+    return out
+
+
+def fetch_tencent_quotes(codes: list[str], *, batch_size: int = 60, tries: int = 2) -> dict[str, dict]:
+    """批量拉取腾讯实时/收盘快照（qt.gtimg.cn，每批 ≤60 只），返回 代码 -> {name,close,pct,amount,turnover}。
+
+    仅用于补充「不在打分池」的板块成分股（科创板/北交所/ST 等）行情，池内个股走库内数据；
+    任何失败返回已取到的部分（不抛出），由调用方降级为字段空缺。
+    """
+    uniq: list[str] = []
+    seen: set[str] = set()
+    for c in codes or []:
+        c6 = str(c or "").strip()
+        if re.fullmatch(r"\d{6}", c6) and c6 not in seen:
+            seen.add(c6)
+            uniq.append(c6)
+    if not uniq:
+        return {}
+    session = _session()
+    out: dict[str, dict] = {}
+    pz = max(1, min(80, int(batch_size or 60)))
+    for i in range(0, len(uniq), pz):
+        batch = uniq[i:i + pz]
+        url = QQ_QUOTE_URL + ",".join(qq_quote_symbol(c) for c in batch)
+
+        def _call(u=url):
+            try:
+                resp = session.get(u, headers={"Referer": "https://gu.qq.com/"}, timeout=12)
+            except requests.RequestException as exc:
+                raise ProviderError(f"腾讯行情请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+            if resp.status_code != 200:
+                raise ProviderError(f"腾讯行情 HTTP {resp.status_code}", kind="http")
+            try:
+                resp.encoding = "gbk"
+                return resp.text
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(f"腾讯行情解码失败: {exc}", kind="parse_empty") from exc
+
+        try:
+            text = _retry(_call, tries=tries, base_delay=1.0, jitter=0.2)
+        except ProviderError:
+            continue
+        out.update(parse_qq_quotes(text))
     return out
 
 
