@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 import time
 from datetime import datetime
@@ -34,7 +35,8 @@ HISTORY_LOOKBACK = 20      # 轮动序列最多保留的快照日数
 LADDER_LOOKBACK = 60       # 个股历史窗口（交易日）
 TOP_HISTORY_BOARDS = 12    # 轮动序列展示的概念数（按最新轮动排名）
 
-SOURCE_LABEL = "同花顺概念详情页成分股涨跌排行榜（AKShare 概念索引匹配）"
+SOURCE_LABEL = "同花顺概念详情页成分股涨跌排行榜（AKShare 索引 + 同花顺首页映射 + 缓存）"
+MIN_SUCCESS_BOARD_RATIO = 0.5  # 成功板块 < 重点概念 50% 视为整体失败，不覆盖快照
 
 
 def _noop(msg: str) -> None:
@@ -115,6 +117,44 @@ def pick_focus_boards(conn: sqlite3.Connection, trade_date: str, max_boards: int
     return out
 
 
+def _error_kind(exc: Exception) -> str:
+    kind = getattr(exc, "kind", None)
+    if kind:
+        return str(kind)
+    if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
+        return "network"
+    return "provider"
+
+
+def _load_code_cache(conn: sqlite3.Connection) -> dict[str, str]:
+    raw = store.get_meta(conn, "concept_code_map")
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return {}
+    data = obj.get("map") if isinstance(obj, dict) and isinstance(obj.get("map"), dict) else obj
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k).strip(): str(v).strip()
+        for k, v in data.items()
+        if str(k).strip() and str(v).strip()
+    }
+
+
+def _load_summary(conn: sqlite3.Connection) -> dict:
+    raw = store.get_meta(conn, "concept_members_summary")
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
 def refresh_concept_members(
     conn: sqlite3.Connection,
     trade_date: str | None = None,
@@ -124,7 +164,16 @@ def refresh_concept_members(
     delay: float = REQUEST_DELAY,
     progress: Progress = _noop,
 ) -> dict:
-    """抓取重点概念成分股并写入 concept_members。失败可降级，不阻断主流程。"""
+    """抓取重点概念成分股并写入 concept_members。失败可降级，不阻断主流程。
+
+    v0.12.3 修复：
+    - 解析器不再盲取第一个 tbody（避开「产业链一览」series-table）；
+    - 名称映射 = 缓存 + AKShare 索引 + 同花顺首页 #gnSection 并集，支持归一化/括号匹配；
+    - 错误分类（index_unmatched / parse_empty / blocked / network / http / provider），
+      解析为空不重试，网络/限流指数退避+抖动；单页失败继续尝试下一页；
+    - 成功板块低于 50% 不写快照（保留旧数据），并在 summary 记录每板块状态；
+    - 每板块请求间加随机抖动，降低固定节拍触发限流的概率。
+    """
     started = time.time()
     trade_date = trade_date or store.get_meta(conn, "latest_trade_date") or store.max_bar_date(conn)
     if not trade_date:
@@ -133,33 +182,69 @@ def refresh_concept_members(
     if not focus:
         return {"available": False, "trade_date": trade_date, "reason": "当日无概念板块快照"}
 
+    now = now_str()
+    cached = _load_code_cache(conn)
     try:
-        index = providers.fetch_concept_index_ths()
-        code_map = dict(zip(index["name"].astype(str), index["code"].astype(str)))
+        code_map, map_meta = providers.fetch_concept_code_map(cached)
     except Exception as exc:  # noqa: BLE001
         msg = f"{type(exc).__name__}: {exc}"
         progress(f"      同花顺概念索引抓取失败：{msg[:120]}（保留已有成分数据）")
-        return {"available": False, "trade_date": trade_date, "reason": "概念索引不可用", "error": msg[:200]}
+        return {
+            "available": False, "trade_date": trade_date,
+            "reason": "概念索引不可用", "error": msg[:200],
+        }
+    store.set_meta(conn, "concept_code_map", {
+        "updated_at": now, "count": len(code_map), "sources": map_meta, "map": code_map,
+    })
 
+    norm_map = {providers.normalize_concept_name(k): str(v) for k, v in code_map.items()}
     rows: list[tuple] = []
-    now = now_str()
     errors: list[dict] = []
+    statuses: list[dict] = []
     matched = 0
     for b_i, b in enumerate(focus):
-        code = code_map.get(b["n"])
+        code = providers.match_concept_code(b["n"], code_map, norm_map)
+        st: dict = {
+            "board": b["n"], "code": code, "status": "ok",
+            "pages_ok": 0, "rows": 0, "errors": [],
+        }
         if not code:
-            errors.append({"board": b["n"], "error": "概念索引名称未匹配"})
+            err = {"board": b["n"], "kind": "index_unmatched", "error": "概念索引名称未匹配"}
+            errors.append(err)
+            st["status"] = "index_unmatched"
+            st["errors"].append(err)
+            statuses.append(st)
+            progress(f"      {b['n']}: 名称未匹配（跳过）")
             continue
         matched += 1
         got = 0
-        for page in range(1, max(1, pages) + 1):
+        pages_ok = 0
+        empty_pages = 0
+        max_pages = max(1, pages)
+        for page in range(1, max_pages + 1):
             if b_i or page > 1:
-                time.sleep(max(0.0, delay))
+                wait = max(0.0, delay)
+                if wait > 0:
+                    wait += random.uniform(0.2, 0.5)
+                time.sleep(wait)
             try:
                 items = providers.fetch_concept_cons_ths(code, page=page)
             except Exception as exc:  # noqa: BLE001
-                errors.append({"board": b["n"], "page": page, "error": f"{type(exc).__name__}: {exc}"[:160]})
+                err = {
+                    "board": b["n"], "code": code, "page": page,
+                    "kind": _error_kind(exc),
+                    "error": f"{type(exc).__name__}: {exc}"[:180],
+                }
+                errors.append(err)
+                st["errors"].append(err)
+                # 单页失败继续尝试下一页，不因一页失败放弃整个板块
+                continue
+            if not items:
+                # 页面显示「暂无成份股数据」（通常为超出页数/空板块），不算抓取失败
+                empty_pages += 1
                 break
+            pages_ok += 1
+            got += len(items)
             for it in items:
                 rows.append(
                     (
@@ -168,16 +253,59 @@ def refresh_concept_members(
                         it.get("amount_label"), "ths_concept_detail", now,
                     )
                 )
-            got += len(items)
-        progress(f"      {b['n']}: 成分 {got} 只（{pages} 页）")
+        st["rows"] = got
+        st["pages_ok"] = pages_ok
+        if got == 0:
+            st["status"] = "no_data" if (empty_pages and not st["errors"]) else "failed"
+        elif pages_ok < max_pages and not empty_pages:
+            st["status"] = "partial"
+        else:
+            st["status"] = "ok"
+        statuses.append(st)
+        extra = f"，{st['status']}" if st["status"] != "ok" else ""
+        progress(f"      {b['n']}: 成分 {got} 只（成功 {pages_ok}/{max_pages} 页{extra}）")
 
     if not rows:
         return {
             "available": False, "trade_date": trade_date,
             "reason": "重点概念成分抓取全部失败（保留已有数据）",
-            "focus_boards": len(focus), "errors": errors[:10],
+            "focus_boards": len(focus), "matched_boards": matched,
+            "pages_per_board": pages, "failed_pages": len(errors),
+            "errors": errors[:20], "board_statuses": statuses,
+            "index_sources": map_meta,
             "elapsed_sec": round(time.time() - started, 1),
         }
+
+    grabbed = sorted({r[1] for r in rows})
+    min_boards = max(1, int(len(focus) * MIN_SUCCESS_BOARD_RATIO + 0.999))
+    if len(grabbed) < min_boards:
+        summary = {
+            "trade_date": trade_date,
+            "updated_at": now,
+            "available": False,
+            "source": "ths_concept_detail",
+            "source_label": SOURCE_LABEL,
+            "focus_boards": len(focus),
+            "matched_boards": matched,
+            "pages_per_board": pages,
+            "board_count": len(grabbed),
+            "member_rows": len(rows),
+            "unique_codes": len({r[3] for r in rows}),
+            "failed_pages": len(errors),
+            "failed_boards": [s["board"] for s in statuses if s["status"] != "ok"],
+            "errors": errors[:20],
+            "board_statuses": statuses,
+            "index_sources": map_meta,
+            "reason": (
+                f"成功板块过少（{len(grabbed)}/{len(focus)}，低于 {int(MIN_SUCCESS_BOARD_RATIO * 100)}%），"
+                "保留已有快照"
+            ),
+            "elapsed_sec": round(time.time() - started, 1),
+        }
+        store.set_meta(conn, "concept_members_summary", summary)
+        conn.commit()
+        progress(f"      [降级] {summary['reason']}")
+        return summary
 
     conn.execute("DELETE FROM concept_members WHERE trade_date=?", (trade_date,))
     conn.executemany(
@@ -196,11 +324,14 @@ def refresh_concept_members(
         "focus_boards": len(focus),
         "matched_boards": matched,
         "pages_per_board": pages,
-        "board_count": len({r[1] for r in rows}),
+        "board_count": len(grabbed),
         "member_rows": len(rows),
         "unique_codes": len({r[3] for r in rows}),
         "failed_pages": len(errors),
-        "errors": errors[:10],
+        "failed_boards": [s["board"] for s in statuses if s["status"] != "ok"],
+        "errors": errors[:20],
+        "board_statuses": statuses,
+        "index_sources": map_meta,
         "elapsed_sec": round(time.time() - started, 1),
     }
     store.set_meta(conn, "concept_members_summary", summary)
@@ -447,43 +578,88 @@ def build_concept_deep(conn: sqlite3.Connection, trade_date: str | None = None) 
     )
     if not trade_date:
         return {"available": False, "reason": "无交易日数据"}
-    members = load_members(conn, trade_date)
-    ladders = build_board_ladders(conn, trade_date, members)
-    history = build_rotation_history(conn, as_of=trade_date)
+
+    requested_date = str(trade_date)
+    summary = _load_summary(conn)
+    members = load_members(conn, requested_date)
+    used_date = requested_date
+    degraded_reason = ""
+    summary_bad = (
+        bool(summary)
+        and summary.get("trade_date") == requested_date
+        and summary.get("available") is False
+    )
+    if (not members) or summary_bad:
+        prev_row = conn.execute(
+            "SELECT MAX(trade_date) AS d FROM concept_members WHERE trade_date<?",
+            (requested_date,),
+        ).fetchone()
+        prev_date = prev_row["d"] if prev_row and prev_row["d"] else None
+        why = summary.get("reason") if summary_bad else "当日无成分快照"
+        if prev_date:
+            used_date = str(prev_date)
+            members = load_members(conn, used_date)
+            degraded_reason = (
+                f"当日（{requested_date}）概念成分抓取不完整（{why or '无有效快照'}），"
+                f"已回退展示最近快照日 {used_date}"
+            )
+        elif summary_bad:
+            members = []
+            degraded_reason = (
+                f"当日（{requested_date}）概念成分抓取不完整（{summary.get('reason') or '无有效快照'}），"
+                "暂无历史快照可回退"
+            )
+
+    ladders = build_board_ladders(conn, used_date, members)
+    history = build_rotation_history(conn, as_of=used_date)
     membership = build_membership_index(members)
-    raw = store.get_meta(conn, "concept_members_summary")
-    try:
-        coverage = json.loads(raw) if raw else {}
-    except Exception:  # noqa: BLE001
-        coverage = {}
-    focus = pick_focus_boards(conn, trade_date)
+    focus = pick_focus_boards(conn, used_date)
+    if not focus and used_date != requested_date:
+        focus = pick_focus_boards(conn, requested_date)
     grabbed = sorted({m["board_name"] for m in members})
+    # summary 只在其属于当前请求日或展示日时用于覆盖信息，避免展示旧日失败记录
+    summ = summary if summary.get("trade_date") in (requested_date, used_date) else {}
+    cov_errors = summ.get("errors", []) or []
+    board_statuses = summ.get("board_statuses", []) or []
+    coverage = {
+        "focus_boards": summ.get("focus_boards", len(focus)),
+        "matched_boards": summ.get("matched_boards"),
+        "grabbed_boards": len(grabbed),
+        "captured_boards": summ.get("board_count", len(grabbed)),
+        "member_rows": len(members),
+        "unique_codes": membership["count"],
+        "pages_per_board": summ.get("pages_per_board", MEMBER_PAGES),
+        "failed_pages": summ.get("failed_pages", len(cov_errors)),
+        "failed_boards": summ.get("failed_boards", []),
+        "errors": cov_errors[:12],
+        "board_statuses": board_statuses,
+        "index_sources": summ.get("index_sources"),
+        "updated_at": summ.get("updated_at"),
+        "snapshot_date": used_date,
+        "degraded": bool(degraded_reason),
+    }
+    notes = [
+        "本区块为 v0.8 概念板块增强：个股→概念归属、概念历史轮动序列、板块内梯队与老龙追踪，全部基于免费数据与本地日线。",
+        "同花顺概念索引与资金流榜名称口径略有差异：现用「AKShare 索引 + 同花顺首页映射 + 本地缓存」合并匹配，仍可能有少量概念未匹配并在覆盖信息中计数。",
+        "重点概念按当日轮动强度/资金流/涨幅机械选取，不代表推荐；成分与梯队仅为研究参考。",
+    ]
+    if degraded_reason:
+        notes.insert(0, f"⚠ {degraded_reason}")
     report = {
         "available": bool(members),
         "version": "concept-deep-v1",
-        "date": trade_date,
+        "date": used_date,
+        "requested_date": requested_date,
+        "degraded_reason": degraded_reason,
         "generated_at": now_str(),
         "source_label": SOURCE_LABEL,
-        "reason": "" if members else "尚无重点概念成分快照：运行 python -m quantlab concept-deep 抓取（失败自动保留旧数据）。",
-        "coverage": {
-            "focus_boards": len(focus),
-            "grabbed_boards": len(grabbed),
-            "member_rows": len(members),
-            "unique_codes": membership["count"],
-            "pages_per_board": coverage.get("pages_per_board", MEMBER_PAGES),
-            "failed_pages": coverage.get("failed_pages", 0),
-            "errors": coverage.get("errors", [])[:6],
-            "updated_at": coverage.get("updated_at"),
-        },
+        "reason": "" if members else (degraded_reason or "尚无重点概念成分快照：运行 python -m quantlab concept-deep 抓取（失败自动保留旧数据）。"),
+        "coverage": coverage,
         "focus_boards": focus,
         "ladders": ladders,
         "membership": membership,
         "rotation_history": history,
-        "notes": [
-            "本区块为 v0.8 概念板块增强：个股→概念归属、概念历史轮动序列、板块内梯队与老龙追踪，全部基于免费数据与本地日线。",
-            "同花顺概念索引（375 个）与资金流榜（约 387 个）名称口径略有差异，未匹配的概念跳过并在覆盖信息中计数。",
-            "重点概念按当日轮动强度/资金流/涨幅机械选取，不代表推荐；成分与梯队仅为研究参考。",
-        ] + (history.get("notes") or [])[:1] + (ladders.get("notes") or []),
+        "notes": notes + (history.get("notes") or [])[:1] + (ladders.get("notes") or []),
     }
     store.set_meta(conn, "concept_deep_report", report)
     conn.commit()

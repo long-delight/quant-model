@@ -772,6 +772,42 @@
       `<span class="chip">抓取失败 <b>${cov.failed_pages || 0}</b> 页</span>`,
       `<span class="chip">更新 <b>${esc((cov.updated_at || "—").slice(5, 16))}</b></span>`,
     ].join("");
+    const alertEl = $("cd-deep-alert");
+    if (alertEl) {
+      const kindLabels = {
+        index_unmatched: "名称未匹配", parse_empty: "解析为空", blocked: "限流/验证",
+        network: "网络错误", http: "HTTP异常", provider: "抓取异常", partial: "部分页失败",
+        no_data: "无成分数据", failed: "失败",
+      };
+      const failedMap = {};
+      (cov.board_statuses || []).forEach((st) => {
+        if (st && st.status && st.status !== "ok") {
+          failedMap[st.board] = (kindLabels[st.status] || st.status) + (st.code ? " " + st.code : "");
+        }
+      });
+      (cov.errors || []).forEach((e) => {
+        if (e && e.board && !failedMap[e.board]) {
+          failedMap[e.board] = (kindLabels[e.kind] || e.kind || "抓取失败") + (e.page ? " 第" + e.page + "页" : "");
+        }
+      });
+      const failedBoards = Object.keys(failedMap);
+      const focusN = Number(cov.focus_boards || 0);
+      const gotN = Number(cov.captured_boards != null ? cov.captured_boards : cov.grabbed_boards || 0);
+      const parts = [];
+      if (cd.degraded_reason) parts.push(`<b>已回退快照：</b>${esc(cd.degraded_reason)}`);
+      if (focusN && gotN < focusN) {
+        parts.push(`<b>本次覆盖 ${gotN}/${focusN} 个重点概念</b>，失败板块：${failedBoards.length ? failedBoards.map((b) => `${esc(b)}（${esc(failedMap[b])}）`).join("、") : "详见抓取错误"}`);
+      } else if (failedBoards.length) {
+        parts.push(`<b>部分板块未完整抓取：</b>${failedBoards.map((b) => `${esc(b)}（${esc(failedMap[b])}）`).join("、")}`);
+      }
+      if (parts.length) {
+        alertEl.innerHTML = parts.join("<br>");
+        alertEl.classList.remove("hidden");
+      } else {
+        alertEl.innerHTML = "";
+        alertEl.classList.add("hidden");
+      }
+    }
     if (!cd.available || !lad.available || !boards.length) {
       $("cd-deep-unavailable").classList.remove("hidden");
       $("cd-deep-unavailable").innerHTML =

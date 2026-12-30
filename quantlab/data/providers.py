@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import random
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -32,7 +34,16 @@ TENCENT_WINDOW_DAYS = 850  # 约 560 个交易日，低于单次 640 根上限
 
 
 class ProviderError(RuntimeError):
-    """数据源不可用或返回异常。"""
+    """数据源不可用或返回异常。
+
+    kind 用于区分错误类别（便于调用方决定是否重试与前端标注）：
+    parse_empty（页面正常但解析不到数据，确定性、不重试）/ blocked（限流或反爬验证页）/
+    network（超时、连接失败等网络层错误）/ http（非 200 状态）/ provider（其他数据源异常）。
+    """
+
+    def __init__(self, message: str = "", *, kind: str = "provider"):
+        super().__init__(message)
+        self.kind = kind
 
 
 _SESSION_LOCAL = threading.local()
@@ -48,16 +59,44 @@ def _session() -> requests.Session:
     return s
 
 
-def _retry(fn: Callable[[], Any], tries: int = 4, base_delay: float = 1.0) -> Any:
+_NON_RETRYABLE_KINDS = {"parse_empty", "no_data"}
+
+
+def _retry(
+    fn: Callable[[], Any],
+    tries: int = 4,
+    base_delay: float = 1.0,
+    *,
+    jitter: float = 0.0,
+) -> Any:
+    """带指数退避的通用重试。
+
+    - 确定性错误（parse_empty / no_data，页面正常但无数据）不重试；
+    - jitter > 0 时每次等待追加 [0, jitter) 随机抖动，避免固定节拍触发限流。
+    """
     last: Exception | None = None
-    for i in range(tries):
+    attempts = 0
+    for i in range(max(1, tries)):
+        attempts += 1
         try:
             return fn()
         except Exception as exc:  # noqa: BLE001 - 网络层统一重试
             last = exc
+            if getattr(exc, "kind", "") in _NON_RETRYABLE_KINDS:
+                break
             if i < tries - 1:
-                time.sleep(base_delay * (1.5**i))
-    raise ProviderError(f"重试 {tries} 次失败: {type(last).__name__}: {last}")
+                delay = base_delay * (1.5**i)
+                if jitter > 0:
+                    delay += random.uniform(0.0, jitter)
+                time.sleep(max(0.0, delay))
+    kind = getattr(last, "kind", "") or (
+        "network" if isinstance(last, requests.RequestException) else "provider"
+    )
+    if attempts == 1:
+        raise ProviderError(f"{type(last).__name__}: {last}", kind=kind) from last
+    raise ProviderError(
+        f"重试 {attempts} 次失败: {type(last).__name__}: {last}", kind=kind
+    ) from last
 
 
 @contextlib.contextmanager
@@ -215,7 +254,11 @@ def fetch_concept_flow_ths(symbol: str = "即时") -> pd.DataFrame:
 
 
 def fetch_concept_index_ths() -> pd.DataFrame:
-    """同花顺概念板块索引（名称 + 详情页 code），一次请求返回全部概念。"""
+    """同花顺概念板块索引（名称 + 详情页 code），一次请求返回全部概念。
+
+    注意：AKShare 该函数内部还会请求“概念时间表”分页，匿名访问偶发被反爬拦截而整体失败；
+    因此概念深度抓取使用 `fetch_concept_code_map()` 做多源合并与缓存兜底。
+    """
     import akshare as ak
 
     def _call():
@@ -228,7 +271,133 @@ def fetch_concept_index_ths() -> pd.DataFrame:
         out["code"] = out["code"].astype(str).str.strip()
         return out[out["name"] != ""].drop_duplicates(subset=["name"]).reset_index(drop=True)
 
-    return _retry(_call, tries=2, base_delay=2.0)
+    return _retry(_call, tries=2, base_delay=2.0, jitter=0.5)
+
+
+THS_GN_HOME_URL = "http://q.10jqka.com.cn/gn/"
+
+
+def parse_concept_gn_section(html: str) -> dict[str, str]:
+    """解析同花顺概念首页隐藏域 #gnSection 中的概念名称 → 详情页代码（cid）。
+
+    该映射覆盖 AKShare 概念索引缺失的一部分概念（实测含 跨境支付(CIPS) 等），
+    用于补齐名称索引缺口。
+    """
+    m = re.search(r"""id=["']gnSection["'][^>]*value=(['"])(.*?)\1""", html or "", re.S)
+    if not m:
+        return {}
+    try:
+        data = json.loads(m.group(2))
+    except Exception:  # noqa: BLE001
+        return {}
+    out: dict[str, str] = {}
+    if isinstance(data, dict):
+        for v in data.values():
+            if not isinstance(v, dict):
+                continue
+            name = str(v.get("platename") or "").strip()
+            cid = str(v.get("cid") or "").strip()
+            if name and cid:
+                out[name] = cid
+    return out
+
+
+def fetch_concept_gn_index_ths() -> dict[str, str]:
+    """同花顺概念首页（/gn/）隐藏域里的全量概念名称→代码映射（约 290+ 个）。"""
+
+    def _call():
+        try:
+            r = _session().get(THS_GN_HOME_URL, timeout=20, headers={"Referer": THS_GN_HOME_URL})
+        except requests.RequestException as exc:
+            raise ProviderError(f"同花顺概念首页请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+        if r.status_code in (403, 429):
+            raise ProviderError(f"同花顺概念首页 HTTP {r.status_code}（限流/拦截）", kind="blocked")
+        if r.status_code != 200:
+            raise ProviderError(f"同花顺概念首页 HTTP {r.status_code}", kind="http")
+        r.encoding = "gbk"
+        out = parse_concept_gn_section(r.text)
+        if not out:
+            raise ProviderError("同花顺概念首页未找到 gnSection 名称映射", kind="parse_empty")
+        return out
+
+    return _retry(_call, tries=2, base_delay=1.5, jitter=0.5)
+
+
+def normalize_concept_name(name: str) -> str:
+    """概念名称归一化：去首尾空格、全角括号转半角、去空白、英文小写。"""
+    s = str(name or "").strip().lower()
+    s = s.replace("（", "(").replace("）", ")")
+    s = re.sub(r"\s+", "", s)
+    return s
+
+
+def match_concept_code(name: str, code_map: dict[str, str], norm_map: dict[str, str] | None = None) -> str | None:
+    """按概念名称查找同花顺详情页代码：精确 → 归一化 → 去/补括号后缀。"""
+    if not name or not code_map:
+        return None
+    if name in code_map:
+        return str(code_map[name])
+    if norm_map is None:
+        norm_map = {normalize_concept_name(k): str(v) for k, v in code_map.items() if k}
+    n = normalize_concept_name(name)
+    if not n:
+        return None
+    if n in norm_map:
+        return norm_map[n]
+    base = re.sub(r"\([^)]*\)$", "", n)
+    if base and base != n and base in norm_map:
+        return norm_map[base]
+    if base:
+        for k, v in norm_map.items():
+            kb = re.sub(r"\([^)]*\)$", "", k)
+            if kb and kb != k and kb == base:
+                return v
+    return None
+
+
+def fetch_concept_code_map(cached: dict[str, str] | None = None) -> tuple[dict[str, str], dict]:
+    """合并多源概念名称 → 代码映射：本地缓存 + AKShare 索引 + 同花顺首页 #gnSection。
+
+    任一远程来源失败不阻断，另一来源和缓存仍可用；全部为空才抛错。
+    """
+    merged: dict[str, str] = {}
+    for k, v in (cached or {}).items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if ks and vs:
+            merged[ks] = vs
+    meta: dict = {"cached": len(merged), "index": 0, "gn_section": 0, "errors": [], "total": 0}
+
+    try:
+        df = fetch_concept_index_ths()
+        n = 0
+        for name, code in zip(df["name"].astype(str), df["code"].astype(str)):
+            name, code = name.strip(), code.strip()
+            if name and code:
+                merged[name] = code
+                n += 1
+        meta["index"] = n
+    except Exception as exc:  # noqa: BLE001
+        meta["errors"].append({"source": "index", "error": f"{type(exc).__name__}: {exc}"[:200]})
+
+    try:
+        gn = fetch_concept_gn_index_ths()
+        n = 0
+        for name, code in gn.items():
+            if name and code:
+                # 索引已收录的名称以索引为准；缺失的用 gnSection 补齐
+                merged.setdefault(name, code)
+                n += 1
+        meta["gn_section"] = n
+    except Exception as exc:  # noqa: BLE001
+        meta["errors"].append({"source": "gn_section", "error": f"{type(exc).__name__}: {exc}"[:200]})
+
+    if not merged:
+        raise ProviderError(
+            "概念名称索引全部来源不可用（AKShare 索引、同花顺首页映射与本地缓存均为空）",
+            kind="network",
+        )
+    meta["total"] = len(merged)
+    return merged, meta
 
 
 THS_CONCEPT_DETAIL_URL = "http://q.10jqka.com.cn/gn/detail/code/{code}/page/{page}/"
@@ -244,33 +413,55 @@ def _to_float(v: str) -> float | None:
         return None
 
 
+def _parse_cons_rows(table_html: str) -> list[dict]:
+    out: list[dict] = []
+    for tbody in re.findall(r"<tbody[^>]*>(.*?)</tbody>", table_html or "", re.S):
+        for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", tbody, re.S):
+            cells = [
+                re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)
+            ]
+            if len(cells) < 5 or not re.fullmatch(r"\d{6}", cells[1] or ""):
+                continue
+            out.append(
+                {
+                    "rank": int(cells[0]) if cells[0].isdigit() else None,
+                    "code": cells[1],
+                    "name": cells[2] or None,
+                    "price": _to_float(cells[3]),
+                    "pct_1d": _to_float(cells[4]),
+                    "amount_label": cells[10] if len(cells) > 10 else None,
+                }
+            )
+    return out
+
+
 def parse_concept_cons_html(text: str) -> list[dict]:
     """解析同花顺概念详情页「成分股涨跌排行榜」HTML（每页 10 只）。
 
     列顺序：序号/代码/名称/现价/涨跌幅/涨跌/涨速/换手/量比/振幅/成交额/流通股/流通市值/市盈率。
-    """
-    import re
 
-    body = re.search(r"<tbody[^>]*>(.*?)</tbody>", text, re.S)
-    if not body:
+    稳健性：部分概念页顶部含「产业链一览」`table.series-table`（其 tbody 在成分股表之前），
+    因此不能盲取第一个 `<tbody>`；优先定位 `m-pager-table`/`m-table` 成分股表，再按合法 6 位
+    股票代码行兜底遍历所有表格。无成分（页面显示「暂无成份股数据」）时返回空列表。
+    """
+    if not text:
         return []
-    out: list[dict] = []
-    for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", body.group(1), re.S):
-        cells = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
-                 for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)]
-        if len(cells) < 5 or not re.fullmatch(r"\d{6}", cells[1]):
-            continue
-        out.append(
-            {
-                "rank": int(cells[0]) if cells[0].isdigit() else None,
-                "code": cells[1],
-                "name": cells[2] or None,
-                "price": _to_float(cells[3]),
-                "pct_1d": _to_float(cells[4]),
-                "amount_label": cells[10] if len(cells) > 10 else None,
-            }
-        )
-    return out
+    tables = re.findall(r"<table[^>]*>.*?</table>", text, re.S)
+    preferred: list[str] = []
+    others: list[str] = []
+    for tbl in tables:
+        gt = tbl.find(">")
+        head = tbl[: gt + 1] if gt >= 0 else tbl[:200]
+        if "m-pager-table" in head or "m-table" in head:
+            preferred.append(tbl)
+        else:
+            others.append(tbl)
+    for tbl in preferred + others:
+        rows = _parse_cons_rows(tbl)
+        if rows:
+            return rows
+    return []
 
 
 def fetch_concept_cons_ths(code: str, page: int = 1) -> list[dict]:
@@ -278,20 +469,34 @@ def fetch_concept_cons_ths(code: str, page: int = 1) -> list[dict]:
     url = THS_CONCEPT_DETAIL_URL.format(code=code, page=page)
 
     def _call():
-        r = _session().get(
-            url,
-            timeout=20,
-            headers={"Referer": f"http://q.10jqka.com.cn/gn/detail/code/{code}/"},
-        )
+        try:
+            r = _session().get(
+                url,
+                timeout=20,
+                headers={"Referer": f"http://q.10jqka.com.cn/gn/detail/code/{code}/"},
+            )
+        except requests.RequestException as exc:
+            raise ProviderError(
+                f"同花顺概念详情请求失败: {type(exc).__name__}: {exc}", kind="network"
+            ) from exc
+        if r.status_code in (403, 429):
+            raise ProviderError(f"同花顺概念详情 HTTP {r.status_code}（限流/拦截）", kind="blocked")
         if r.status_code != 200:
-            raise ProviderError(f"同花顺概念详情 HTTP {r.status_code}")
+            raise ProviderError(f"同花顺概念详情 HTTP {r.status_code}", kind="http")
         r.encoding = "gbk"
-        rows = parse_concept_cons_html(r.text)
+        text = r.text or ""
+        if any(k in text for k in ("访问过于频繁", "安全限制", "请完成验证", "验证码")):
+            raise ProviderError("同花顺返回限流/验证页面", kind="blocked")
+        if "暂无成份股数据" in text:
+            return []
+        rows = parse_concept_cons_html(text)
         if not rows:
-            raise ProviderError(f"同花顺概念详情 {code} 第{page}页未解析到成分股")
+            raise ProviderError(
+                f"同花顺概念详情 {code} 第{page}页未解析到成分股", kind="parse_empty"
+            )
         return rows
 
-    return _retry(_call, tries=2, base_delay=1.5)
+    return _retry(_call, tries=3, base_delay=1.2, jitter=0.6)
 
 
 EM_CONCEPT_FIELDS = (

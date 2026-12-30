@@ -47,6 +47,20 @@ CONS_HTML = """<html><body><table class="m-table m-pager-table"><thead><tr><th>�
 <tr><td>x</td><td>无效行</td></tr>
 </tbody></table></body></html>"""
 
+SERIES_HTML = """<html><body>
+<table class="series-table"><thead><tr><td>产业链一览</td></tr></thead>
+<tbody><tr><td>星网锐捷<br>+10.00% +26.29 国民技术 +7.07% +18.02</td><td>光迅科技</td></tr></tbody>
+</table>
+<table class="m-table m-pager-table"><thead><tr><th>序号</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><a href="x">301191</a></td><td><a href="x">菲菱科思</a></td><td>65.17</td><td>15.86</td><td>8.92</td><td>0.00</td><td>12.41</td><td>4.36</td><td>20.18</td><td>5.76亿</td><td>0.73亿</td><td>47.65亿</td><td>--</td></tr>
+<tr><td>2</td><td><a href="x">301165</a></td><td><a href="x">锐捷网络</a></td><td>75.13</td><td>12.34</td><td>8.25</td><td>0.10</td><td>6.00</td><td>2.00</td><td>9.00</td><td>10.20亿</td><td>1.00亿</td><td>50.00亿</td><td>--</td></tr>
+</tbody></table></body></html>"""
+
+NO_DATA_HTML = """<html><body><table class="m-table m-pager-table"><tbody>
+<tr><td colspan="14">暂无成份股数据</td></tr>
+</tbody></table></body></html>"""
+
 
 class ConceptMembersTests(unittest.TestCase):
     def setUp(self):
@@ -91,16 +105,22 @@ class ConceptMembersTests(unittest.TestCase):
             {"rank": 1, "code": "000001", "name": "平安银行", "price": 10.0, "pct_1d": 9.9, "amount_label": "12.3亿"},
             {"rank": 2, "code": "000002", "name": "万科A", "price": 8.0, "pct_1d": 3.2, "amount_label": "8.1亿"},
         ]
-        with patch.object(providers, "fetch_concept_index_ths", return_value=index), patch.object(
+        code_map = {f"主题{i:02d}": f"30{i:04d}" for i in range(25)}
+        with patch.object(providers, "fetch_concept_code_map", return_value=(code_map, {"total": 25})), patch.object(
             providers, "fetch_concept_cons_ths", return_value=items
         ):
             s = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=3, pages=1, delay=0)
         self.assertTrue(s["available"])
         self.assertEqual(s["board_count"], 3)
         self.assertEqual(s["member_rows"], 6)
+        self.assertEqual(s["failed_pages"], 0)
+        self.assertTrue(all(x["status"] == "ok" for x in s["board_statuses"]))
+        # 写回缓存供下次索引源失败时兜底
+        cached = store.get_meta(self.conn, "concept_code_map")
+        self.assertIn("主题00", cached)
         n_before = self.conn.execute("SELECT COUNT(*) FROM concept_members").fetchone()[0]
 
-        with patch.object(providers, "fetch_concept_index_ths", return_value=index), patch.object(
+        with patch.object(providers, "fetch_concept_code_map", return_value=(code_map, {"total": 25})), patch.object(
             providers, "fetch_concept_cons_ths", side_effect=RuntimeError("限流")
         ):
             s2 = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=3, pages=1, delay=0)
@@ -110,10 +130,245 @@ class ConceptMembersTests(unittest.TestCase):
 
     def test_refresh_index_failure_degrades(self):
         seed_concepts(self.conn, [self.dates[-1]])
-        with patch.object(providers, "fetch_concept_index_ths", side_effect=RuntimeError("索引不可用")):
+        with patch.object(providers, "fetch_concept_code_map", side_effect=RuntimeError("索引不可用")):
             s = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=3, pages=1, delay=0)
         self.assertFalse(s["available"])
         self.assertEqual(s["reason"], "概念索引不可用")
+
+    def test_parse_skips_series_table(self):
+        # 部分概念页顶部有「产业链一览」series-table，其 tbody 在成分股表之前；
+        # 旧解析器盲取第一个 tbody 返回 0 行（5G/网络安全/稀土永磁 线上失败原因）。
+        rows = providers.parse_concept_cons_html(SERIES_HTML)
+        self.assertEqual([r["code"] for r in rows], ["301191", "301165"])
+        self.assertEqual(rows[0]["name"], "菲菱科思")
+        self.assertEqual(rows[0]["amount_label"], "5.76亿")
+
+    def test_parse_no_constituents_page(self):
+        self.assertEqual(providers.parse_concept_cons_html(NO_DATA_HTML), [])
+
+    def test_gn_section_parse(self):
+        html = (
+            "<input type=\"hidden\" id=\"gnSection\" value='"
+            '{"1":{"platecode":"885966","platename":"\\u8de8\\u5883\\u652f\\u4ed8(CIPS)","cid":"308855"},'
+            '"2":{"platecode":"885333","platename":"5G","cid":"300843"}}\' />'
+        )
+        out = providers.parse_concept_gn_section(html)
+        self.assertEqual(out["跨境支付(CIPS)"], "308855")
+        self.assertEqual(out["5G"], "300843")
+        self.assertEqual(providers.parse_concept_gn_section("<html></html>"), {})
+
+    def test_match_concept_code_normalizes(self):
+        m = {"共封装光学(CPO)": "308888", "网络安全": "300756"}
+        self.assertEqual(providers.match_concept_code("共封装光学（CPO）", m), "308888")
+        self.assertEqual(providers.match_concept_code("共封装光学", m), "308888")
+        self.assertEqual(providers.match_concept_code(" 网络安全 ", m), "300756")
+        self.assertIsNone(providers.match_concept_code("不存在概念", m))
+
+    def test_concept_code_map_merges_sources_and_cache(self):
+        df = pd.DataFrame({"name": ["5G", "共封装光学(CPO)"], "code": ["300843", "308888"]})
+        with patch.object(providers, "fetch_concept_index_ths", return_value=df), patch.object(
+            providers, "fetch_concept_gn_index_ths", return_value={"跨境支付(CIPS)": "308855"}
+        ):
+            m, meta = providers.fetch_concept_code_map({"旧概念": "300001"})
+        self.assertEqual(m["跨境支付(CIPS)"], "308855")
+        self.assertEqual(m["5G"], "300843")
+        self.assertEqual(m["旧概念"], "300001")
+        self.assertEqual(meta["index"], 2)
+        self.assertEqual(meta["gn_section"], 1)
+        self.assertEqual(meta["total"], 4)
+
+    def test_concept_code_map_survives_one_source_failure(self):
+        with patch.object(providers, "fetch_concept_index_ths", side_effect=RuntimeError("反爬")), patch.object(
+            providers, "fetch_concept_gn_index_ths", return_value={"跨境支付(CIPS)": "308855"}
+        ):
+            m, meta = providers.fetch_concept_code_map({"缓存概念": "300002"})
+        self.assertEqual(m["跨境支付(CIPS)"], "308855")
+        self.assertEqual(m["缓存概念"], "300002")
+        self.assertEqual(len(meta["errors"]), 1)
+
+    def test_concept_code_map_all_empty_raises(self):
+        with patch.object(providers, "fetch_concept_index_ths", side_effect=RuntimeError("反爬")), patch.object(
+            providers, "fetch_concept_gn_index_ths", side_effect=RuntimeError("反爬")
+        ):
+            with self.assertRaises(providers.ProviderError):
+                providers.fetch_concept_code_map({})
+
+    def test_fetch_cons_no_data_returns_empty_without_retry(self):
+        class _Resp:
+            status_code = 200
+            encoding = "gbk"
+            text = NO_DATA_HTML
+
+        class _Sess:
+            calls = 0
+
+            def get(self, *a, **k):
+                self.calls += 1
+                return _Resp()
+
+        fake = _Sess()
+        with patch.object(providers, "_session", return_value=fake):
+            rows = providers.fetch_concept_cons_ths("308855", 1)
+        self.assertEqual(rows, [])
+        self.assertEqual(fake.calls, 1)
+
+    def test_fetch_cons_parse_empty_not_retried(self):
+        class _Resp:
+            status_code = 200
+            encoding = "gbk"
+            text = "<html><body><table class=\"m-table\"><tbody><tr><td>无</td></tr></tbody></table></body></html>"
+
+        class _Sess:
+            calls = 0
+
+            def get(self, *a, **k):
+                self.calls += 1
+                return _Resp()
+
+        fake = _Sess()
+        with patch.object(providers, "_session", return_value=fake):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.fetch_concept_cons_ths("300843", 1)
+        self.assertEqual(ctx.exception.kind, "parse_empty")
+        self.assertEqual(fake.calls, 1)
+
+    def test_fetch_cons_blocked_retries_with_backoff(self):
+        class _Resp:
+            status_code = 429
+            encoding = "gbk"
+            text = ""
+
+        class _Sess:
+            calls = 0
+
+            def get(self, *a, **k):
+                self.calls += 1
+                return _Resp()
+
+        fake = _Sess()
+        with patch.object(providers, "_session", return_value=fake), patch.object(
+            providers.time, "sleep", return_value=None
+        ):
+            with self.assertRaises(providers.ProviderError) as ctx:
+                providers.fetch_concept_cons_ths("300843", 1)
+        self.assertEqual(ctx.exception.kind, "blocked")
+        self.assertEqual(fake.calls, 3)
+
+    def test_refresh_matches_cips_via_merged_map(self):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO concept_daily "
+            "(trade_date,name,rotation_rank,rotation_score,pct_1d,ret_5d,net_flow_1d,special) "
+            "VALUES (?,?,?,?,?,?,?,0)",
+            (self.dates[-1], "跨境支付(CIPS)", 1, 95.0, 3.81, 12.0, 22.5),
+        )
+        self.conn.commit()
+        item = {"rank": 1, "code": "300996", "name": "普联软件", "price": 11.58, "pct_1d": 20.0, "amount_label": "3.64亿"}
+        with patch.object(
+            providers, "fetch_concept_code_map", return_value=({"跨境支付(CIPS)": "308855"}, {"total": 1})
+        ), patch.object(providers, "fetch_concept_cons_ths", return_value=[item]) as mock_fetch:
+            s = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=1, pages=1, delay=0)
+        self.assertTrue(s["available"])
+        self.assertEqual(s["matched_boards"], 1)
+        self.assertEqual(s["board_count"], 1)
+        self.assertEqual(s["errors"], [])
+        mock_fetch.assert_called_once_with("308855", page=1)
+
+    def test_refresh_page1_failure_continues_page2(self):
+        seed_concepts(self.conn, [self.dates[-1]])
+        code_map = {f"主题{i:02d}": f"30{i:04d}" for i in range(25)}
+        item = {"rank": 11, "code": "000001", "name": "平安银行", "price": 10.0, "pct_1d": 2.0, "amount_label": "3亿"}
+
+        def fake_fetch(code, page=1):
+            if page == 1:
+                raise providers.ProviderError("同花顺返回限流/验证页面", kind="blocked")
+            return [item]
+
+        with patch.object(providers, "fetch_concept_code_map", return_value=(code_map, {"total": 25})), patch.object(
+            providers, "fetch_concept_cons_ths", side_effect=fake_fetch
+        ):
+            s = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=1, pages=2, delay=0)
+        self.assertTrue(s["available"])
+        self.assertEqual(s["board_count"], 1)
+        self.assertEqual(s["member_rows"], 1)
+        self.assertEqual(s["failed_pages"], 1)
+        self.assertEqual(s["errors"][0]["kind"], "blocked")
+        self.assertEqual(s["errors"][0]["page"], 1)
+        self.assertEqual(s["board_statuses"][0]["status"], "partial")
+        self.assertEqual(s["board_statuses"][0]["pages_ok"], 1)
+
+    def test_refresh_below_half_boards_does_not_write(self):
+        seed_concepts(self.conn, [self.dates[-1]])
+        code_map = {f"主题{i:02d}": f"30{i:04d}" for i in range(25)}
+        item = {"rank": 1, "code": "000001", "name": "平安银行", "price": 10.0, "pct_1d": 2.0, "amount_label": "3亿"}
+
+        def fake_fetch(code, page=1):
+            if code == "300000":  # 仅主题00成功
+                return [item]
+            raise providers.ProviderError("解析失败", kind="parse_empty")
+
+        with patch.object(providers, "fetch_concept_code_map", return_value=(code_map, {"total": 25})), patch.object(
+            providers, "fetch_concept_cons_ths", side_effect=fake_fetch
+        ):
+            s = cm.refresh_concept_members(self.conn, self.dates[-1], max_boards=4, pages=1, delay=0)
+        self.assertFalse(s["available"])
+        self.assertIn("成功板块过少", s["reason"])
+        self.assertEqual(s["board_count"], 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM concept_members").fetchone()[0], 0)
+        # summary 标记 available=False，供 build_concept_deep 触发回退
+        raw = store.get_meta(self.conn, "concept_members_summary")
+        self.assertIn('"available": false', raw)
+
+    def test_build_concept_deep_falls_back_to_prev_snapshot(self):
+        d_prev, d_cur = self.dates[-2], self.dates[-1]
+        seed_concepts(self.conn, [d_cur])
+        self.conn.execute(
+            "INSERT INTO concept_members (trade_date,board_name,board_code,code,name,rank_in_board,pct_1d,price,amount_label,source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (d_prev, "主题01", "300001", "000001", "旧快照股", 1, 5.0, 10.0, "1亿", "test"),
+        )
+        store.set_meta(self.conn, "concept_members_summary", {
+            "trade_date": d_cur, "available": False, "reason": "成功板块过少（1/12，低于 50%），保留已有快照",
+            "focus_boards": 12, "matched_boards": 12, "board_count": 1, "failed_pages": 3,
+            "errors": [{"board": "5G", "code": "300843", "page": 1, "kind": "parse_empty", "error": "x"}],
+            "board_statuses": [{"board": "5G", "code": "300843", "status": "failed", "pages_ok": 0, "rows": 0, "errors": []}],
+            "updated_at": "2026-12-30 18:45:00",
+        })
+        self.conn.commit()
+        r = cm.build_concept_deep(self.conn, d_cur)
+        self.assertTrue(r["available"])
+        self.assertEqual(r["date"], d_prev)
+        self.assertEqual(r["requested_date"], d_cur)
+        self.assertIn("回退展示最近快照日", r["degraded_reason"])
+        self.assertTrue(r["coverage"]["degraded"])
+        self.assertEqual(r["coverage"]["snapshot_date"], d_prev)
+        self.assertEqual(r["coverage"]["member_rows"], 1)
+        self.assertEqual(r["coverage"]["board_statuses"][0]["board"], "5G")
+        self.assertEqual(r["coverage"]["errors"][0]["kind"], "parse_empty")
+        self.assertTrue(any("回退" in n for n in r["notes"]))
+
+    def test_build_concept_deep_coverage_keeps_board_statuses(self):
+        d = self.dates[-1]
+        seed_concepts(self.conn, [d])
+        self.conn.execute(
+            "INSERT INTO concept_members (trade_date,board_name,board_code,code,name,rank_in_board,pct_1d,price,amount_label,source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (d, "主题01", "300001", "000001", "甲", 1, 5.0, 10.0, "1亿", "test"),
+        )
+        store.set_meta(self.conn, "concept_members_summary", {
+            "trade_date": d, "available": True, "focus_boards": 12, "matched_boards": 12,
+            "board_count": 11, "failed_pages": 1,
+            "errors": [{"board": "5G", "code": "300843", "page": 1, "kind": "blocked", "error": "x"}],
+            "board_statuses": [{"board": "主题01", "status": "ok"}, {"board": "5G", "status": "failed"}],
+            "updated_at": "2026-12-30 18:45:00",
+        })
+        self.conn.commit()
+        r = cm.build_concept_deep(self.conn, d)
+        cov = r["coverage"]
+        self.assertEqual(cov["focus_boards"], 12)
+        self.assertEqual(cov["captured_boards"], 11)
+        self.assertEqual(cov["failed_pages"], 1)
+        self.assertEqual(cov["errors"][0]["kind"], "blocked")
+        self.assertEqual(cov["board_statuses"][1]["board"], "5G")
 
     def test_rotation_history_multi_day(self):
         seed_concepts(self.conn, self.dates[-3:])
