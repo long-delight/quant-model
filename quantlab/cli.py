@@ -96,6 +96,31 @@ def cmd_concept_deep(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_board_members(args: argparse.Namespace) -> int:
+    """分批抓取/刷新板块完整成分（东财同名概念），供 Tab2 板块展开全部个股使用。"""
+    from .board_members import refresh_board_members
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        summary = refresh_board_members(
+            conn,
+            trade_date=getattr(args, "trade_date", None),
+            force=bool(getattr(args, "force", False)),
+            max_boards=getattr(args, "max_boards", None),
+            progress=_p,
+        )
+        _p(
+            json.dumps(
+                {k: v for k, v in summary.items() if k not in ("unmatched_boards", "pending_sample", "failed")},
+                ensure_ascii=False,
+            )
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -226,6 +251,11 @@ def cmd_build_web(args: argparse.Namespace) -> int:
         f"静态数据已生成：{info['bundle']}（{info['bundle_bytes']/1024:.0f} KB），"
         f"交易日 {info['trade_date']}，标的 {info['stocks']} 只，明细 {info['details']} 只。"
     )
+    if info.get("board_members"):
+        _p(
+            f"板块成分数据：{info['board_members']}（{info['board_members_bytes']/1024:.0f} KB），"
+            f"{info.get('board_boards', 0)} 个板块 / {info.get('board_stocks', 0)} 只成分股。"
+        )
     _p(f"双击打开：{WEB_DIR / 'index.html'}")
     return 0
 
@@ -252,6 +282,14 @@ def cmd_refresh(args: argparse.Namespace) -> int:
             cmd_factor_v2(args)
     if not getattr(args, "skip_signals", False):
         cmd_signals(args)
+    if not getattr(args, "skip_board_members", False):
+        if incomplete:
+            _p(
+                f"[跳过] 板块成分：日历交易日 {report.get('calendar_trade_date')} 行情数据不完整，"
+                f"本次保留已有板块成分缓存（数据日 {report.get('latest_trade_date')}）"
+            )
+        else:
+            cmd_board_members(args)
     if not args.skip_web:
         cmd_build_web(args)
     return 0
@@ -317,6 +355,20 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("概念深度: 尚未生成，请运行：python -m quantlab concept-deep")
+        bm_raw = store.get_meta(conn, "board_members_summary")
+        if bm_raw:
+            try:
+                bms = json.loads(bm_raw)
+            except Exception:  # noqa: BLE001
+                bms = {}
+            _p(
+                f"板块成分: {bms.get('boards_with_members', 0)}/{bms.get('boards_total', 0)} 个板块有完整成分"
+                f"（{bms.get('rows_total', 0)} 行 / {bms.get('unique_codes', 0)} 只；"
+                f"匹配东财 {bms.get('mapped_boards', 0)} 个、未匹配 {bms.get('unmatched_count', 0)} 个、"
+                f"待补抓 {bms.get('pending_boards', 0)} 个），来源=东财同名概念，更新 {bms.get('updated_at')}"
+            )
+        else:
+            _p("板块成分: 尚未抓取，请运行：python -m quantlab board-members（或 refresh 自动分批补齐）")
         bt_raw = store.get_meta(conn, "backtest_summary")
         if bt_raw:
             b = json.loads(bt_raw)
@@ -521,6 +573,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-v2", action="store_true", help="跳过 v2 因子定义验证（保留上一份 v2 对照）")
             p.add_argument("--skip-signals", action="store_true", help="跳过个股 K 线与买卖点扫描（保留上一份结果）")
             p.add_argument("--skip-concept-deep", action="store_true", help="跳过重点概念成分抓取与深度报告（保留上一份结果）")
+            p.add_argument("--skip-board-members", action="store_true", help="跳过板块完整成分抓取（保留已有缓存，页面仍用缓存导出）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -557,6 +610,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pages", type=int, default=2, help="每个概念抓取的详情页页数（默认 2 页 = 20 只）")
     p.set_defaults(func=cmd_concept_deep)
 
+    p = sub.add_parser("board-members", help="抓取/刷新板块完整成分股（东财同名概念，供板块展开全部个股）")
+    p.add_argument("--trade-date", default=None, help="指定交易日（默认取本地最新交易日）")
+    p.add_argument("--force", action="store_true", help="忽略 TTL 缓存，强制重抓（仍受 --max-boards 限制）")
+    p.add_argument("--max-boards", type=int, default=None, help="本次最多抓取的板块数（默认 0=不限制，单次抓取时间上限 300 秒）")
+    p.set_defaults(func=cmd_board_members)
+
     p = sub.add_parser("paper-universe", help="生成/重置离线模拟盘标的池配置（默认取信号观察池）")
     p.add_argument("--ranking", action="store_true", help="改为按最新打分前列生成（主板50/创业板15/ETF10）")
     p.set_defaults(func=cmd_paper_universe)
@@ -578,6 +637,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("refresh", help="一键：更新行情 -> 多因子打分 -> 生成静态站点数据")
     add_update_args(p, allow_skip=True)
+    p.add_argument("--force-board-members", action="store_true", help="忽略板块成分 TTL 缓存强制重抓")
+    p.add_argument("--max-board-members", type=int, default=None, help="本次最多抓取的板块成分数（默认不限，单次抓取时间上限 300 秒）")
     p.set_defaults(func=cmd_refresh)
 
     p = sub.add_parser("status", help="查看数据覆盖与打分状态")

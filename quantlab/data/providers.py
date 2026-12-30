@@ -569,6 +569,113 @@ def fetch_concept_boards_em() -> pd.DataFrame:
     return df
 
 
+def _em_clist_diff(payload: Any) -> tuple[int, list[dict]]:
+    """东财 clist 返回体 -> (total, diff 列表)。diff 兼容 list / dict 两种形态。"""
+    data = (payload or {}).get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return 0, []
+    diff = data.get("diff") or []
+    if isinstance(diff, dict):
+        diff = list(diff.values())
+    if not isinstance(diff, list):
+        return 0, []
+    try:
+        total = int(data.get("total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return total, diff
+
+
+def fetch_em_board_cons(
+    board_code: str,
+    *,
+    page_size: int = 100,
+    max_pages: int = 80,
+    tries: int = 3,
+) -> list[dict]:
+    """东方财富概念板块全部成分股（push2 clist 直连，按页拉取）。
+
+    board_code 形如 BK0883（东财概念板块代码）；fields 只取 f12 代码 / f14 名称。
+    返回按接口顺序（默认涨跌幅降序）的 [{"code","name"}, ...]，按代码去重。
+    注意：push2 在共享出口 IP 上容易被限流，调用方需控制节奏并做失败降级。
+    """
+    code = str(board_code or "").strip()
+    if not re.fullmatch(r"BK\d+", code):
+        raise ProviderError(f"东财概念板块代码非法: {board_code!r}", kind="parse_empty")
+    session = _session()
+    out: list[dict] = []
+    seen: set[str] = set()
+    total = 0
+    page = 1
+    pz = max(1, min(200, int(page_size or 100)))
+    while page <= max(1, int(max_pages)):
+        params = {
+            "pn": page,
+            "pz": pz,
+            "po": 1,
+            "np": 1,
+            "ut": "b2884a393a59ad64002292a3e90d46a5",
+            "fltt": 2,
+            "invt": 2,
+            "fid": "f3",
+            "fs": f"b:{code}",
+            "fields": "f12,f14",
+            "rt": "52975239",
+        }
+
+        def _call(p=params):
+            try:
+                resp = session.get(
+                    "https://push2.eastmoney.com/api/qt/clist/get",
+                    params=p,
+                    headers={"Referer": "https://quote.eastmoney.com/"},
+                    timeout=15,
+                )
+            except requests.RequestException as exc:
+                raise ProviderError(f"东财板块成分请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+            if resp.status_code in (403, 429):
+                raise ProviderError(f"东财板块成分 HTTP {resp.status_code}（限流）", kind="blocked")
+            if resp.status_code != 200:
+                raise ProviderError(f"东财板块成分 HTTP {resp.status_code}", kind="http")
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise ProviderError("东财板块成分返回非 JSON（可能被限流）", kind="blocked") from exc
+            return _em_clist_diff(payload)
+
+        try:
+            page_total, diff = _retry(_call, tries=tries, base_delay=2.0, jitter=1.0)
+        except ProviderError as exc:
+            if page == 1:
+                raise
+            # 后续页失败：保留已取到的成分，由调用方按“部分成功”处理
+            _ = exc
+            break
+        if page == 1:
+            if not diff:
+                raise ProviderError(f"东财概念 {code} 成分为空（板块不存在或被限流）", kind="parse_empty")
+            total = page_total
+        if not diff:
+            break
+        for item in diff:
+            if not isinstance(item, dict):
+                continue
+            c = str(item.get("f12") or "").strip()
+            if not re.fullmatch(r"\d{6}", c) or c in seen:
+                continue
+            seen.add(c)
+            name = str(item.get("f14") or "").strip() or None
+            out.append({"code": c, "name": name})
+        if total and len(out) >= total:
+            break
+        if len(diff) < pz:
+            break
+        page += 1
+        if page <= max_pages:
+            time.sleep(0.35)
+    return out
+
+
 # ---------------------------------------------------------------- 日线（腾讯）
 def _parse_date(value: str | date | datetime) -> date:
     if isinstance(value, datetime):

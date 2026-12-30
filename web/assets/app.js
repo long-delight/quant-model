@@ -688,7 +688,165 @@
   }
 
   // ================= 概念板块：三榜 + 全量表 =================
-  const sectorState = { sort: "rotation", includeSpecial: false, search: "", limit: 50 };
+  // v0.14：点击板块行展开该板块全部成分股（懒加载 board_members.js；30 只一页可展开更多；
+  // 每个排序维度提供正序/倒序两个独立选项；点击成分股打开统一个股详情弹窗）。
+  const sectorState = {
+    sort: "rotation",
+    includeSpecial: false,
+    search: "",
+    limit: 50,
+    expanded: null,                       // 当前展开成分股的板块名（null=全部收起）
+    memberSort: { key: "score", dir: "desc" }, // 成分股排序：key + dir（高→低/低→高 为两个独立选项）
+    memberLimit: 30,                      // 当前展开板块已显示条数（起始 30，可展开更多）
+  };
+  const bmStore = { state: "idle", error: "", retry: false, data: null };
+  let bmIndexCache = null;
+
+  function bmData() {
+    if (bmStore.data) return bmStore.data;
+    const g = window.QUANT_BOARD_MEMBERS;
+    if (g && typeof g === "object" && g.boards) {
+      bmStore.data = g;
+      bmStore.state = "ready";
+      return g;
+    }
+    return null;
+  }
+
+  function bmEnsureLoaded() {
+    if (bmData()) return;
+    if (bmStore.state === "loading") return;
+    bmStore.state = "loading";
+    bmStore.error = "";
+    const s = document.createElement("script");
+    s.src = "data/board_members.js" + (bmStore.retry ? ("?t=" + Date.now()) : "");
+    s.async = true;
+    s.onload = () => {
+      if (bmData()) {
+        bmStore.state = "ready";
+      } else {
+        bmStore.state = "error";
+        bmStore.error = "成分数据文件已加载，但内容为空或格式不正确";
+      }
+      if (sectorState.expanded) renderSectorTable();
+    };
+    s.onerror = () => {
+      bmStore.state = "error";
+      bmStore.error = "成分数据文件 data/board_members.js 加载失败（尚未生成或网络不可用）";
+      if (sectorState.expanded) renderSectorTable();
+    };
+    document.head.appendChild(s);
+  }
+
+  function bmIndex() {
+    if (!bmIndexCache) {
+      const BM = window.BoardMembers;
+      const data = bmData() || {};
+      bmIndexCache = BM ? BM.buildStockIndex(scoresData.stocks || [], data.extra || {}) : {};
+    }
+    return bmIndexCache;
+  }
+
+  function sectorExpandRow(board) {
+    const BM = window.BoardMembers;
+    const name = board.n;
+    if (!BM) return "";
+    const data = bmData();
+    let inner = "";
+    if (!data) {
+      if (bmStore.state === "error") {
+        inner = `<div class="bm-state bm-error"><b>成分数据加载失败：</b>${esc(bmStore.error)}
+          <button class="btn ghost bm-mini-btn" type="button" data-bm-retry="1">重试</button></div>`;
+      } else {
+        if (bmStore.state !== "loading") bmEnsureLoaded();
+        inner = `<div class="bm-state bm-loading"><span class="sd-spinner"></span>正在加载板块成分数据…</div>`;
+      }
+    } else {
+      const b = (data.boards || {})[name];
+      if (!b) {
+        inner = `<div class="bm-state bm-empty"><b>暂无成分数据</b>：板块「${esc(name)}」暂未匹配到东方财富同名/近义概念（或尚未抓取到）。
+          <div class="muted small" style="margin-top:4px">成分按东财同名/近义概念映射；未匹配的同花顺概念不展示个股列表。每次刷新会按轮动排名分批补齐缺失/过期板块。</div></div>`;
+      } else {
+        const rowsAll = BM.buildMembers(b.m || [], bmIndex());
+        const sortKey = sectorState.memberSort.key;
+        const sortDir = sectorState.memberSort.dir;
+        const sorted = BM.sortMembers(rowsAll, sortKey, sortDir);
+        const total = sorted.length;
+        const limit = Math.max(BM.PAGE_SIZE, Number(sectorState.memberLimit) || BM.PAGE_SIZE);
+        const shown = BM.pageSlice(sorted, limit);
+        const remain = total - shown.length;
+        const more = BM.hasMore(limit, total);
+        const emLabel = b.e && b.e !== name ? `近义概念「${esc(b.e)}」` : `同名概念「${esc(b.e || name)}」`;
+        const sortBtns = BM.SORT_OPTIONS.map((o) => {
+          const on = o.key === sortKey && o.dir === sortDir;
+          const tip = `${o.short}${o.dir === "desc" ? "从高到低（倒序）" : "从低到高（正序）"}`
+            + (o.key === "score" ? "；推荐分 = 多因子综合分（0~100），非打分池个股无推荐分，排在最后" : "；缺失该字段的个股始终排在最后");
+          return `<button type="button" class="bm-sort-btn${on ? " active" : ""}" data-bm-sort="${esc(o.key)}" data-bm-dir="${esc(o.dir)}" aria-pressed="${on ? "true" : "false"}" title="${esc(tip)}">${esc(o.short)}<span class="bm-arrow">${o.arrow}</span><span class="bm-dir-text">${o.dir === "desc" ? "高→低" : "低→高"}</span></button>`;
+        }).join("");
+        const body = shown.map((r) => {
+          const scHtml = r.sc == null ? '<span class="muted">—</span>' : `<b class="accent">${fmt(r.sc, 2)}</b>`;
+          const poolTag = r.pooled ? "" : '<span class="bm-tag" title="不在主板/创业板选股打分池（如科创板、北交所、ST 等），无推荐分">非打分池</span>';
+          return `<tr class="bm-stock" data-stock-detail="${esc(r.c)}" data-stock-name="${esc(r.n)}" tabindex="0" title="点击查看 ${esc(r.n)}（${esc(r.c)}）详情与 K 线">
+            <td class="bm-name"><span class="bm-caret-dot">›</span><span class="bm-stock-name">${esc(r.n)}</span>${poolTag}<span class="bm-code">${esc(r.c)}</span></td>
+            <td class="num">${fmt(r.cl, 2)}</td>
+            <td class="num ${pctClass(r.pc)}">${fmtSignedPct(r.pc)}</td>
+            <td class="num">${scHtml}</td>
+            <td class="num hide-sm">${r.rk == null ? '<span class="muted">—</span>' : esc(r.rk)}</td>
+            <td class="num hide-sm">${r.am == null ? '<span class="muted">—</span>' : fmt(r.am, 2)}</td>
+            <td class="num hide-sm">${r.to == null ? '<span class="muted">—</span>' : fmt(r.to, 2) + "%"}</td>
+          </tr>`;
+        }).join("");
+        inner = `<div class="bm-panel" data-bm-board="${esc(name)}">
+          <div class="bm-head">
+            <div class="bm-title">${esc(name)} · 成分股 <b>${total}</b> 只<span class="muted small">（已显示 ${shown.length}/${total}）</span>${more ? `<button type="button" class="bm-top-more" data-bm-more="1" title="再显示 ${Math.min(BM.PAGE_SIZE, remain)} 只">展开更多 +${Math.min(BM.PAGE_SIZE, remain)}</button>` : ""}</div>
+            <div class="bm-src muted small">成分来源：东方财富${emLabel}（快照 ${esc(b.d || "—")}，与同花顺概念口径可能略有差异）；行情 / 推荐分为 ${esc(data.date || scoresData.date || "—")} 数据</div>
+          </div>
+          <div class="bm-sort" role="group" aria-label="成分股排序（每个维度独立的从高到低 / 从低到高）">
+            <span class="bm-sort-label">排序</span>${sortBtns}
+          </div>
+          <div class="bm-table-wrap"><table class="data-table bm-table">
+            <thead><tr>
+              <th>股票（点击看详情与 K 线）</th><th class="num">最新价</th><th class="num">涨跌幅</th>
+              <th class="num" title="推荐分 = 多因子综合分（0~100），当日全池截面">推荐分</th>
+              <th class="num hide-sm" title="同池排名（主板 / 创业板 / ETF 各自池内排名）">同池排名</th>
+              <th class="num hide-sm">成交额(亿)</th><th class="num hide-sm">换手率</th>
+            </tr></thead>
+            <tbody>${body || '<tr><td colspan="7" class="muted small">暂无成分明细</td></tr>'}</tbody>
+          </table></div>
+          <div class="bm-foot">
+            <span class="muted small">共 ${total} 只，当前显示 ${shown.length} 只 · 点击任一个股查看详情与 K 线${more ? "" : " · 已全部显示"}</span>
+            <span class="bm-actions">
+              ${more ? `<button type="button" class="btn ghost bm-more-btn" data-bm-more="1">展开更多（再显示 ${Math.min(BM.PAGE_SIZE, remain)} 只，剩余 ${remain} 只）</button>` : ""}
+              <button type="button" class="btn ghost bm-mini-btn" data-bm-collapse="1">收起</button>
+            </span>
+          </div>
+        </div>`;
+      }
+    }
+    return `<tr class="sector-expand-row" data-expand-for="${esc(name)}"><td colspan="11">${inner}</td></tr>`;
+  }
+
+  function sectorJumpToBoard(name) {
+    if (!name) return;
+    let arr = sectorFiltered();
+    if (!arr.some((b) => b.n === name)) {
+      // 三榜点击的板块可能被搜索/筛选/分页隐藏：放宽筛选并定位到该行
+      sectorState.search = "";
+      sectorState.includeSpecial = true;
+      const inp = $("sector-search"); if (inp) inp.value = "";
+      const chk = $("sector-include-special"); if (chk) chk.checked = true;
+      arr = sectorFiltered();
+    }
+    const idx = arr.findIndex((b) => b.n === name);
+    if (idx < 0) return;
+    if (idx + 1 > sectorState.limit) sectorState.limit = idx + 1;
+    sectorState.expanded = name;
+    sectorState.memberLimit = window.BoardMembers ? window.BoardMembers.PAGE_SIZE : 30;
+    renderSectorTable();
+    const panel = $("sector-tbody").querySelector(".sector-expand-row");
+    if (panel && panel.scrollIntoView) { try { panel.scrollIntoView({ block: "nearest" }); } catch (err) {} }
+  }
+
   const sectorSortFns = {
     rotation: (a, b) => (a.rr == null ? 1e9 : a.rr) - (b.rr == null ? 1e9 : b.rr),
     gainers: (a, b) => nv(b.p1) - nv(a.p1),
@@ -715,7 +873,7 @@
 
   function renderSectorLeaders(sec) {
     const fmtRows = (rows, valFn, valClassFn, subFn) => (rows || []).slice(0, 5).map((r, i) => `
-      <div class="sl-row">
+      <div class="sl-row sl-click" data-board-jump="${esc(r.n)}" role="button" tabindex="0" title="点击在下方板块表展开「${esc(r.n)}」的成分股">
         <span class="sl-rank ${i < 3 ? "top3" : ""}">${i + 1}</span>
         <span class="sl-name" title="${esc(r.n)}">${esc(r.n)}</span>
         <span class="sl-val ${valClassFn ? valClassFn(r) : ""}">${esc(valFn(r))}</span>
@@ -762,6 +920,9 @@
   function renderSectorTable() {
     const sec = market.sectors || {};
     const arr = sectorFiltered();
+    if (sectorState.expanded && !arr.some((b) => b.n === sectorState.expanded)) {
+      sectorState.expanded = null;
+    }
     const shown = arr.slice(0, sectorState.limit);
     if (!shown.length) {
       $("sector-tbody").innerHTML = `<tr><td colspan="11"><div class="notice" style="margin:0">当前筛选下没有概念板块。可勾选“含风格/情绪类板块”或清空搜索。</div></td></tr>`;
@@ -769,9 +930,10 @@
       $("sector-tbody").innerHTML = shown.map((b) => {
         const rankCls = b.rr != null && b.rr <= 10 ? "rank-cell top" : "rank-cell";
         const dltCls = b.dlt == null ? "flat" : b.dlt > 0 ? "up" : b.dlt < 0 ? "down" : "flat";
-        return `<tr>
+        const open = sectorState.expanded === b.n;
+        const rowHtml = `<tr class="sector-row${open ? " expanded" : ""}" data-board="${esc(b.n)}" tabindex="0" role="button" aria-expanded="${open ? "true" : "false"}" title="点击${open ? "收起" : "展开"}「${esc(b.n)}」的成分股列表">
           <td class="${rankCls}">${b.rr == null ? "—" : esc(b.rr)}</td>
-          <td class="sector-name">${esc(b.n)}${b.c ? `<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:4px">${esc(b.c)}</span>` : ""}${b.sp ? '<span class="sp-tag">风格/情绪</span>' : ""}</td>
+          <td class="sector-name"><span class="bm-caret">${open ? "▾" : "▸"}</span>${esc(b.n)}${b.c ? `<span class="cd" style="color:var(--faint);font-family:var(--mono);font-size:10.5px;margin-left:4px">${esc(b.c)}</span>` : ""}${b.sp ? '<span class="sp-tag">风格/情绪</span>' : ""}</td>
           <td class="num ${pctClass(b.p1)}">${fmtSignedPct(b.p1)}</td>
           <td class="num ${pctClass(b.r5)}">${fmtSignedPct(b.r5)}</td>
           <td class="num hide-md ${pctClass(b.r10)}">${fmtSignedPct(b.r10)}</td>
@@ -787,6 +949,7 @@
           <td class="num hide-sm ${dltCls}">${fmtDelta(b.dlt)}</td>
           <td class="hide-md leader-cell">${b.ld ? esc(b.ld) : "—"}${b.lp == null ? "" : `<span class="lp ${pctClass(b.lp)}">${fmtSignedPct(b.lp)}</span>`}</td>
         </tr>`;
+        return open ? rowHtml + sectorExpandRow(b) : rowHtml;
       }).join("");
     }
     const total = (sec.boards || []).length;
@@ -1128,6 +1291,97 @@
   $("sector-load-more").addEventListener("click", () => {
     sectorState.limit += 50;
     renderSectorTable();
+  });
+
+  // ---- 板块展开成分股交互（v0.14） ----
+  function sectorToggleBoard(name) {
+    if (!name) return;
+    if (sectorState.expanded === name) {
+      sectorState.expanded = null;
+      renderSectorTable();
+      return;
+    }
+    sectorState.expanded = name;
+    sectorState.memberLimit = window.BoardMembers ? window.BoardMembers.PAGE_SIZE : 30;
+    renderSectorTable();
+    const panel = $("sector-tbody").querySelector(".sector-expand-row");
+    if (panel && panel.scrollIntoView) {
+      try { panel.scrollIntoView({ block: "nearest" }); } catch (err) { /* 忽略 */ }
+    }
+  }
+
+  $("sector-tbody").addEventListener("click", (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const sortBtn = t.closest("[data-bm-sort]");
+    if (sortBtn) {
+      sectorState.memberSort = {
+        key: sortBtn.getAttribute("data-bm-sort"),
+        dir: sortBtn.getAttribute("data-bm-dir"),
+      };
+      renderSectorTable();
+      return;
+    }
+    if (t.closest("[data-bm-more]")) {
+      const BM = window.BoardMembers;
+      const data = bmData();
+      const b = sectorState.expanded && data && data.boards ? data.boards[sectorState.expanded] : null;
+      const total = b ? (b.m || []).length : 0;
+      sectorState.memberLimit = BM ? BM.nextLimit(sectorState.memberLimit || BM.PAGE_SIZE, total) : (sectorState.memberLimit || 30) + 30;
+      renderSectorTable();
+      return;
+    }
+    if (t.closest("[data-bm-collapse]")) {
+      sectorState.expanded = null;
+      renderSectorTable();
+      return;
+    }
+    if (t.closest("[data-bm-retry]")) {
+      bmStore.retry = true;
+      bmStore.state = "idle";
+      bmStore.error = "";
+      bmEnsureLoaded();
+      renderSectorTable();
+      return;
+    }
+    // 成分股行由全站 data-stock-detail 点击委托打开详情弹窗，这里不拦截
+    if (t.closest("[data-stock-detail]")) return;
+    if (t.closest("button, a, input, select, textarea, label")) return;
+    const row = t.closest("tr.sector-row");
+    if (row) {
+      if (window.getSelection && String(window.getSelection()).trim()) return;
+      sectorToggleBoard(row.getAttribute("data-board"));
+    }
+  });
+
+  $("sector-tbody").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest("button, a, input, select, textarea")) return;
+    const stockRow = t.closest("tr.bm-stock[data-stock-detail]");
+    if (stockRow) {
+      e.preventDefault();
+      openStockDetail(stockRow.getAttribute("data-stock-detail"), stockRow.getAttribute("data-stock-name") || "");
+      return;
+    }
+    const row = t.closest("tr.sector-row");
+    if (row) {
+      e.preventDefault();
+      sectorToggleBoard(row.getAttribute("data-board"));
+    }
+  });
+
+  $("sector-leaders").addEventListener("click", (e) => {
+    const el = e.target && e.target.closest ? e.target.closest("[data-board-jump]") : null;
+    if (el) sectorJumpToBoard(el.getAttribute("data-board-jump"));
+  });
+  $("sector-leaders").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target && e.target.closest ? e.target.closest("[data-board-jump]") : null;
+    if (!el) return;
+    e.preventDefault();
+    sectorJumpToBoard(el.getAttribute("data-board-jump"));
   });
 
   // ================= Tab 04 滚动回测 & 因子优化 =================

@@ -191,7 +191,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     return payload
 
 
-def write_bundle(payload: dict) -> dict:
+def write_bundle(payload: dict, board_members: dict | None = None) -> dict:
     WEB_DATA_DIR.mkdir(parents=True, exist_ok=True)
     json_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     bundle = "window.QUANT_DATA = " + json_text + ";\n"
@@ -199,7 +199,7 @@ def write_bundle(payload: dict) -> dict:
     (WEB_DATA_DIR / "latest.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    return {
+    info = {
         "bundle": str(WEB_DATA_DIR / "bundle.js"),
         "latest_json": str(WEB_DATA_DIR / "latest.json"),
         "bundle_bytes": len(bundle.encode("utf-8")),
@@ -207,8 +207,28 @@ def write_bundle(payload: dict) -> dict:
         "details": len(payload["scores"]["details"]),
         "trade_date": payload["meta"]["trade_date"],
     }
+    # 板块完整成分（懒加载）：单独文件，不增加首屏 bundle 体积；file:// 直接打开也可用
+    if board_members is not None:
+        bm_text = (
+            "window.QUANT_BOARD_MEMBERS = "
+            + json.dumps(board_members, ensure_ascii=False, separators=(",", ":"))
+            + ";\n"
+        )
+        bm_path = WEB_DATA_DIR / "board_members.js"
+        bm_path.write_text(bm_text, encoding="utf-8")
+        bm_meta = board_members.get("meta") or {}
+        info["board_members"] = str(bm_path)
+        info["board_members_bytes"] = len(bm_text.encode("utf-8"))
+        info["board_boards"] = int(bm_meta.get("boards") or 0)
+        info["board_stocks"] = int(bm_meta.get("stocks") or 0)
+    return info
 
 
 def build_web(conn: sqlite3.Connection) -> dict:
     payload = build_bundle(conn)
-    return write_bundle(payload)
+    from .board_members import build_board_members_payload
+
+    sectors = (payload.get("market") or {}).get("sectors") or {}
+    board_names = [str(b.get("n")) for b in (sectors.get("boards") or []) if b.get("n")]
+    board_members = build_board_members_payload(conn, payload["meta"]["trade_date"], board_names)
+    return write_bundle(payload, board_members)
