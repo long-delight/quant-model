@@ -1,4 +1,4 @@
-# 大A个人量化工作台（v0.12.3）
+# 大A个人量化工作台（v0.12.4）
 
 仓库：<https://github.com/long-delight/quant-model> · 线上页面（GitHub Pages）：<https://long-delight.github.io/quant-model/>
 
@@ -276,6 +276,24 @@ Tab5 占位页的落地版本：**最近交易日收盘后的异动快照 + 浏�
 - **CI 测试门禁**：新增 `.github/workflows/tests.yml`（push main / PR / 手动 / 每周一 09:00 北京时间定时）：`pytest` job（Python 3.12 + `pytest -q`）与 `node-tests` job（Node 20 运行 4 个前端测试）；全部使用离线夹具/mock，不访问外网、不引用密钥。
 - 全量：**159 pytest + 36 update + 9 paper + 8 monitor + 10 ai-local Node** 通过。
 
+### 外部准点触发（方案 2：Cloudflare Worker Cron，v0.12.4）
+
+**问题**：GitHub Actions 自带 `schedule` 是尽力而为；本仓库实测 12-28~12-30 的 18:30 / 20:20 定时全部延迟 7.5~10.5 小时（次日凌晨 2~4 点北京才执行）甚至不触发，导致晚上打开网页仍是昨天数据。
+
+**方案逻辑（一句话）**：把「定闹钟」从 GitHub 换成 Cloudflare——Cloudflare 到点准点调用 GitHub API 让 `refresh.yml` 立刻开跑；跑之前仍由原有新鲜度闸门判断今天数据是否已完整，避免节假日/重复刷新白跑。
+
+- **Worker 代码与配置**：`ops/cloudflare-worker/`（`wrangler.toml` + `src/index.mjs` + 部署说明 `README.md`）
+  - 定时：工作日北京时间 18:30（主）、20:20（备用）、21:30（末次兜底）；Cloudflare cron 用 UTC 表达式 `30 10 * * 1-5` / `20 12 * * 1-5` / `30 13 * * 1-5`；
+  - 动作：`POST https://api.github.com/repos/long-delight/quant-model/actions/workflows/refresh.yml/dispatches`，Body `{"ref":"main","inputs":{"respect_gate":"true"}}`；网络/5xx/429 最多重试 3 次（1s/2s），401/403/404/422 不重试；
+  - 密钥：`GITHUB_TOKEN` 只存在 Cloudflare Worker Secret（细粒度 Token：仅本仓库，Actions: Read and write，Metadata: Read-only）；仓库内不出现 Token；
+  - `/health` 返回仓库/工作流/是否配置 Token（不泄露 Token）；未配置 Secret 或失败时日志明确提示。
+- **工作流配合**：`refresh.yml` 的 `workflow_dispatch` 增加 `inputs.respect_gate`（默认 `"false"`）；闸门步骤读取 `QUANTLAB_RESPECT_GATE`：
+  - 页面「手动更新」按钮不传 inputs → `respect_gate=false` → 仍强制刷新、不受闸门限制；
+  - Cloudflare Worker 传 `respect_gate=true` → 闸门按定时任务规则判断：数据已完整或非交易日 → `skip=true`（几十秒跳过）；数据缺失/覆盖率不足 → 正常刷新并部署 Pages；
+  - GitHub 原生 `schedule` 保留为备用，与外部触发共用同一闸门，不会重复刷新。
+- **部署步骤**（详见 `ops/cloudflare-worker/README.md`）：`cd ops/cloudflare-worker && npx wrangler login && npx wrangler secret put GITHUB_TOKEN && npx wrangler deploy`；或 Cloudflare 控制台新建 Worker、粘贴 `src/index.mjs`、添加 Secret 与 3 条 Cron Triggers。
+- **验证**：`tests/test_cloudflare_worker.js` 11 项（请求构造/204/Token 缺失/5xx 与网络重试/4xx 不重试/scheduled/health/404）；`tests/test_refresh_gate.py` 增至 23 项（外部触发 respect_gate=true 时完整跳过、缺失/不完整重跑、CLI 环境变量、Worker 配置接线）；全量 **164 pytest + 36 update + 9 paper + 8 monitor + 10 ai-local + 11 worker Node** 通过。
+
 ## 2. 快速开始（Windows）
 
 环境：Python 3.11+（已在 3.13 上验证）；依赖见 `requirements.txt`。
@@ -507,7 +525,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试覆盖：离线模拟盘（`pytest` 含 `tests/test_paper.py` 4 项：后端导出/配置/标的池生成；`node tests/test_paper_js.js` 9 项：引擎费用/滑点/整手/资金/仓位/T+1/涨跌停/停牌/限价单/撤单/多账户/同步幂等）；18 因子可计算与方向性、长短序列处理、下影线识别、标的池/ETF 分类、合成数据下的打分/排名/风险标记/因子入库/市场复盘；概念板块同花顺/东财标准化、百分比解析、排名与轮动强度公式、风格情绪剔除、降级源 20 日缺失标注、`concept_daily` 入库与三榜输出；历史因子面板与逐日因子逐项一致/无未来函数/最短长度截断；交易费用、Wilson 区间、绩效指标、涨停不可买/跌停不可卖、T+1 与调仓换股、滚动 IC/IR 权重无未来函数；因子复核的市场状态判定、前段定向/后段验证、候选方向组合、调仓相位敏感性；v2 与 v1 同键同方向、连续公式精确性、无未来函数与等权配置；买卖点 16 指标范围/预热、无未来函数（前缀不变）、标签阈值边界、前向收益与停牌填充、按方向累计胜率与成本调整/ Wilson 区间、权重为 0 退化、扫描结构与缺基准报错；概念深度（v0.8）的成分 HTML 解析、涨停阈值、重点概念剔除风格类、抓取写入与全部失败/索引失败降级、多日与快照不足的轮动序列、成分梯队与老龙标签、归属索引、深度报告结构；盘后监控（v0.9）的炸板估算、放量倍数与近 5 日涨幅、观察池档位变化、候选池合并与标签、空库/无观察池降级、监控引擎规则与去重（Node）；AI 接入模块（v0.10）的配置优先级/校验/掩码与脱敏、Provider 请求与用量/费用估算、JSON 提取、401/400/429/5xx/超时/网络错误映射与重试、mock/自定义 Provider、任务注册与输出字段校验、CLI（`ai-status`/`ai-run`/dry-run/无密钥报错）；安全守护（.gitignore 规则与 `git check-ignore`、示例占位、本地密钥未被跟踪、敏感路径与密钥模式检测且只输出掩码、受控文件干净、钩子/CI/文档）；AI 本地网页桥（v0.11，Node）的本地环境判定、设置校验/掩码/脱敏、复盘载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法响应、连接测试、摘要字段校验；定时刷新闸门（13 项：北京时间边界、标记/日线/缺失/损坏库/空表、手动触发不跳过、CLI 输出 `skip=true`、主备时段与闸门步骤存在）；概念深度报告日期优先级（`latest_trade_date` 先于 `scoring_trade_date`，并保留后者兜底）；手动更新入口（v0.12）的接线与安全（更新栏位于页头与 Tabs 之间、脚本/数据覆盖顺序、API 端点、前端无真实 Token 字面量、Token 只入 localStorage 且只显示掩码、扫描器覆盖 `github_pat_`）；更新中心（Node 27 项：Token 校验/掩码/脱敏、HTTP 401/403/404/422/5xx 映射、API 封装与 204/非法 JSON/网络错误、进行中与新建运行识别、进度/阶段/ETA 边界与单调夹紧、bundle 解析与新旧判断、新交易日/同日重算/模块滞后缺失的差异汇总与七分区标签）（**159 passed + JS 36 + 9 + 8 + 10 passed**；v0.12.1 新增覆盖率闸门 5 项、闸门 18 项、覆盖率摘要 2 项；v0.12.3 概念深度抓取加固 15 项 + P1 防回归夹具/矩阵 13 项）。
+当前测试覆盖：离线模拟盘（`pytest` 含 `tests/test_paper.py` 4 项：后端导出/配置/标的池生成；`node tests/test_paper_js.js` 9 项：引擎费用/滑点/整手/资金/仓位/T+1/涨跌停/停牌/限价单/撤单/多账户/同步幂等）；18 因子可计算与方向性、长短序列处理、下影线识别、标的池/ETF 分类、合成数据下的打分/排名/风险标记/因子入库/市场复盘；概念板块同花顺/东财标准化、百分比解析、排名与轮动强度公式、风格情绪剔除、降级源 20 日缺失标注、`concept_daily` 入库与三榜输出；历史因子面板与逐日因子逐项一致/无未来函数/最短长度截断；交易费用、Wilson 区间、绩效指标、涨停不可买/跌停不可卖、T+1 与调仓换股、滚动 IC/IR 权重无未来函数；因子复核的市场状态判定、前段定向/后段验证、候选方向组合、调仓相位敏感性；v2 与 v1 同键同方向、连续公式精确性、无未来函数与等权配置；买卖点 16 指标范围/预热、无未来函数（前缀不变）、标签阈值边界、前向收益与停牌填充、按方向累计胜率与成本调整/ Wilson 区间、权重为 0 退化、扫描结构与缺基准报错；概念深度（v0.8）的成分 HTML 解析、涨停阈值、重点概念剔除风格类、抓取写入与全部失败/索引失败降级、多日与快照不足的轮动序列、成分梯队与老龙标签、归属索引、深度报告结构；盘后监控（v0.9）的炸板估算、放量倍数与近 5 日涨幅、观察池档位变化、候选池合并与标签、空库/无观察池降级、监控引擎规则与去重（Node）；AI 接入模块（v0.10）的配置优先级/校验/掩码与脱敏、Provider 请求与用量/费用估算、JSON 提取、401/400/429/5xx/超时/网络错误映射与重试、mock/自定义 Provider、任务注册与输出字段校验、CLI（`ai-status`/`ai-run`/dry-run/无密钥报错）；安全守护（.gitignore 规则与 `git check-ignore`、示例占位、本地密钥未被跟踪、敏感路径与密钥模式检测且只输出掩码、受控文件干净、钩子/CI/文档）；AI 本地网页桥（v0.11，Node）的本地环境判定、设置校验/掩码/脱敏、复盘载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法响应、连接测试、摘要字段校验；定时刷新闸门（13 项：北京时间边界、标记/日线/缺失/损坏库/空表、手动触发不跳过、CLI 输出 `skip=true`、主备时段与闸门步骤存在）；概念深度报告日期优先级（`latest_trade_date` 先于 `scoring_trade_date`，并保留后者兜底）；手动更新入口（v0.12）的接线与安全（更新栏位于页头与 Tabs 之间、脚本/数据覆盖顺序、API 端点、前端无真实 Token 字面量、Token 只入 localStorage 且只显示掩码、扫描器覆盖 `github_pat_`）；更新中心（Node 27 项：Token 校验/掩码/脱敏、HTTP 401/403/404/422/5xx 映射、API 封装与 204/非法 JSON/网络错误、进行中与新建运行识别、进度/阶段/ETA 边界与单调夹紧、bundle 解析与新旧判断、新交易日/同日重算/模块滞后缺失的差异汇总与七分区标签）（**164 passed + JS 36 + 9 + 8 + 10 + 11 worker passed**；v0.12.1 新增覆盖率闸门 5 项、闸门 18 项、覆盖率摘要 2 项；v0.12.3 概念深度抓取加固 15 项 + P1 防回归夹具/矩阵 13 项；v0.12.4 外部定时 respect_gate 与 Cloudflare Worker 接线）。
 
 ## 10. 后续路线（按确认的顺序）
 

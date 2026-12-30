@@ -8,7 +8,11 @@ name: refresh-quant-dashboard
 #   闸门按「期望的最新交易日（北京时间 15:30 后算当日）+ 覆盖率（股票与 ETF 均 ≥90%）」
 #   判断：该交易日已完整入库才 skip（不重复跑 20 分钟）；残日（仅部分股票更新）或
 #   跨午夜延迟任务不会误跳过，数据不完整时会正常重跑。
-# - 也可在 Actions 页面手动触发（workflow_dispatch）：手动触发不受闸门限制、始终执行。
+# - 也可在 Actions 页面手动触发（workflow_dispatch）：手动触发默认不受闸门限制、始终执行。
+# - 外部准点触发（推荐，解决 schedule 延迟 8~10 小时）：Cloudflare Worker Cron 在工作日
+#   北京 18:30/20:20/21:30 调 GitHub API workflow_dispatch，并传 inputs.respect_gate=true，
+#   此时闸门按定时任务规则判定（数据已完整或节假日则跳过，不白跑）；脚本见
+#   ops/cloudflare-worker/。页面「手动更新」按钮不传该参数，仍然强制刷新。
 #   数据完整性由 quantlab 流水线内部保证：当日覆盖率不足时丢弃残行并回退上一完整交易日，
 #   页面结果摘要会标注本次「股票覆盖率」。
 # - 使用 actions/cache 复用 data/quant.db 与 data/.last_refresh，避免每次全量重拉
@@ -20,6 +24,12 @@ on:
     - cron: "30 10 * * 1-5"
     - cron: "20 12 * * 1-5"
   workflow_dispatch:
+    inputs:
+      respect_gate:
+        description: "true = 遵守新鲜度闸门（外部定时触发用）；false = 手动强制刷新"
+        required: false
+        default: "false"
+        type: string
 
 permissions:
   contents: read
@@ -51,8 +61,10 @@ jobs:
           restore-keys: |
             quant-db-
 
-      - name: Freshness gate (skip only when expected trade date is in DB with >=90% stock/ETF coverage; manual dispatch always runs)
+      - name: Freshness gate (skip only when expected trade date is in DB with >=90% stock/ETF coverage; manual dispatch always runs unless respect_gate=true)
         id: gate
+        env:
+          QUANTLAB_RESPECT_GATE: ${{ inputs.respect_gate }}
         run: python scripts/refresh_gate.py >> "$GITHUB_OUTPUT" || echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Setup Python

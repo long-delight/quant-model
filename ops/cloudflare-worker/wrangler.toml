@@ -1,0 +1,21 @@
+name = "quant-refresh-cron"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+
+# 定时器：Cloudflare 按 UTC 触发；北京时间 = UTC+8。
+# 30 10 * * 1-5  → 北京 周一至周五 18:30（主刷新）
+# 20 12 * * 1-5  → 北京 周一至周五 20:20（数据未齐/主触发失败时补跑）
+# 30 13 * * 1-5  → 北京 周一至周五 21:30（末次兜底；数据已完整则被闸门跳过）
+[triggers]
+crons = [
+  "30 10 * * 1-5",
+  "20 12 * * 1-5",
+  "30 13 * * 1-5",
+]
+
+[vars]
+REPO = "long-delight/quant-model"
+WORKFLOW = "refresh.yml"
+REF = "main"
+# true = 让 refresh.yml 先过新鲜度闸门（节假日/已更新则跳过）；页面手动按钮默认 false 强制刷新
+RESPECT_GATE = "true"

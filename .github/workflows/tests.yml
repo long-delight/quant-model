@@ -51,3 +51,4 @@ jobs:
           node tests/test_paper_js.js
           node tests/test_monitor_js.js
           node tests/test_ai_local_js.js
+          node tests/test_cloudflare_worker.js

@@ -9,7 +9,9 @@
 1. 按北京时间与交易日历推导出的「当前应已收盘的最新交易日」== 数据库 daily_bars 最新日期；
 2. 数据库中该交易日的覆盖率达标（股票与 ETF 均 ≥ 90%，与 quantlab.data.pipeline 的
    MIN_DAILY_COVERAGE 一致）——只有少量股票更新（残日）不算完成；
-3. 手动触发（GITHUB_EVENT_NAME=workflow_dispatch）永不跳过。
+3. 手动触发（GITHUB_EVENT_NAME=workflow_dispatch）默认永不跳过；
+   但外部定时器（Cloudflare Worker 等）通过 workflow_dispatch 传入 inputs.respect_gate=true 时，
+   等同于定时任务、遵守上述 1/2 判定（避免节假日/重复时段白跑一次完整刷新）。
 
 背景：GitHub Actions 的 schedule 是尽力而为（best-effort）：只从默认分支读取；
 高负载时可能延迟数分钟到数小时（实测 12-28 18:30 定时被延迟到 12-29 05:00 北京执行）、
@@ -309,12 +311,17 @@ def _pct(ratio) -> str:
     return "—" if ratio is None else f"{float(ratio) * 100:.1f}%"
 
 
+def _env_truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def should_skip(
     today: str | _dt.datetime | None = None,
     *,
     db_path: Path | str = DEFAULT_DB,
     marker: Path | str = DEFAULT_MARKER,
     event_name: str = "",
+    respect_gate: bool = False,
     now: _dt.datetime | None = None,
     calendar: list[str] | None = None,
 ) -> tuple[bool, str]:
@@ -323,8 +330,9 @@ def should_skip(
     `today` 可传「应已完成的交易日 YYYY-MM-DD」（显式指定），或传 datetime（按其北京
     时间推导应完成交易日），或 None（取当前北京时间 + 库内交易日历推导）。
     跳过条件：数据库最新日 == 期望交易日，且该日股票/ETF 覆盖率均达标。
+    workflow_dispatch 默认强制刷新；respect_gate=True（外部定时器传入）时按定时任务判定。
     """
-    if str(event_name or "").strip() == "workflow_dispatch":
+    if str(event_name or "").strip() == "workflow_dispatch" and not respect_gate:
         return False, "manual dispatch"
     if isinstance(today, _dt.datetime):
         now = today
@@ -375,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
         db_path=Path(args.db),
         marker=Path(args.marker),
         event_name=os.environ.get("GITHUB_EVENT_NAME", ""),
+        respect_gate=_env_truthy(os.environ.get("QUANTLAB_RESPECT_GATE")),
     )
     print(f"skip={'true' if skip else 'false'}")
     print(f"# {why}", file=sys.stderr)

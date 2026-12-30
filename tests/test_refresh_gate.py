@@ -150,6 +150,35 @@ class RefreshGateTests(unittest.TestCase):
         self.assertFalse(skip)
         self.assertIn("manual", why)
 
+    def test_external_dispatch_with_respect_gate_skips_when_complete(self):
+        # 外部定时器（Cloudflare Worker）传 respect_gate=true：数据已完整时应跳过，节假日/重复触发不白跑
+        _make_db(self.db, "2026-12-28")
+        self.marker.write_text("2026-12-28", encoding="utf-8")
+        skip, why = rg.should_skip(
+            "2026-12-28", db_path=self.db, marker=self.marker,
+            event_name="workflow_dispatch", respect_gate=True,
+        )
+        self.assertTrue(skip)
+        self.assertNotIn("manual", why)
+
+    def test_external_dispatch_with_respect_gate_runs_when_stale(self):
+        _make_db(self.db, "2026-12-27")
+        skip, why = rg.should_skip(
+            "2026-12-28", db_path=self.db, marker=self.marker,
+            event_name="workflow_dispatch", respect_gate=True,
+        )
+        self.assertFalse(skip)
+        self.assertIn("expected=2026-12-28", why)
+
+    def test_external_dispatch_with_respect_gate_incomplete_runs(self):
+        _make_db(self.db, "2026-12-28", stocks=10, stocks_with=5)
+        skip, why = rg.should_skip(
+            "2026-12-28", db_path=self.db, marker=self.marker,
+            event_name="workflow_dispatch", respect_gate=True,
+        )
+        self.assertFalse(skip)
+        self.assertIn("coverage incomplete", why)
+
     def test_expected_trade_date_rules(self):
         cal = ["2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-31", "2027-01-04"]
         # 交易日 15:30 前 → 上一交易日；15:30 后 → 当日
@@ -184,6 +213,28 @@ class RefreshGateTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "skip=true")
 
+    def test_cli_respect_gate_env_for_workflow_dispatch(self):
+        _make_db(self.db, "2026-12-29")
+        fixed = rg.beijing_now(dt.datetime(2026, 12, 29, 10, 30, tzinfo=dt.timezone.utc))
+        buf = io.StringIO()
+        with mock.patch.object(rg, "beijing_now", return_value=fixed), mock.patch.dict(
+            os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch", "QUANTLAB_RESPECT_GATE": "true"}
+        ):
+            with contextlib.redirect_stdout(buf):
+                rc = rg.main(["--db", str(self.db), "--marker", str(self.marker)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip(), "skip=true")
+
+        buf2 = io.StringIO()
+        with mock.patch.object(rg, "beijing_now", return_value=fixed), mock.patch.dict(
+            os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}
+        ):
+            os.environ.pop("QUANTLAB_RESPECT_GATE", None)
+            with contextlib.redirect_stdout(buf2):
+                rc2 = rg.main(["--db", str(self.db), "--marker", str(self.marker)])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(buf2.getvalue().strip(), "skip=false")
+
     def test_cli_mark_then_skip(self):
         report = {
             "latest_trade_date": "2026-12-29",
@@ -216,6 +267,20 @@ class RefreshGateTests(unittest.TestCase):
         self.assertIn("data/.last_refresh", text)
         self.assertIn("needs.refresh.outputs.skip != 'true'", text)
         self.assertIn("if: steps.gate.outputs.skip != 'true'", text)
+        self.assertIn("respect_gate:", text)
+        self.assertIn("QUANTLAB_RESPECT_GATE: ${{ inputs.respect_gate }}", text)
+
+    def test_external_worker_cron_config_is_wired(self):
+        toml = (ROOT / "ops" / "cloudflare-worker" / "wrangler.toml").read_text(encoding="utf-8")
+        for cron in ('"30 10 * * 1-5"', '"20 12 * * 1-5"', '"30 13 * * 1-5"'):
+            self.assertIn(cron, toml)
+        self.assertIn('WORKFLOW = "refresh.yml"', toml)
+        self.assertIn('RESPECT_GATE = "true"', toml)
+        js = (ROOT / "ops" / "cloudflare-worker" / "src" / "index.mjs").read_text(encoding="utf-8")
+        self.assertIn("respect_gate", js)
+        self.assertIn("GITHUB_TOKEN", js)
+        self.assertNotIn("github_pat_", js)
+        self.assertNotIn("Bearer github_pat", js)
 
 
 if __name__ == "__main__":
