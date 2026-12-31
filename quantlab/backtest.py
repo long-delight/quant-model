@@ -823,6 +823,7 @@ def simulate_portfolio(
     cash = float(cfg.initial_capital)
     holdings: dict[int, list[int]] = {}  # code_idx -> [shares, buy_calendar_idx]
     equity = np.empty(T - start_cal, dtype=float)
+    costs_cum = np.empty(T - start_cal, dtype=float)  # v0.19：每日累计交易成本（供按期限窗口精确切分）
     total_costs = 0.0
     fees_total = 0.0
     slippage_total = 0.0
@@ -939,6 +940,7 @@ def simulate_portfolio(
                 if np.isfinite(v):
                     eq += shares * float(v)
         equity[t - start_cal] = eq
+        costs_cum[t - start_cal] = total_costs
 
     dates = panel.calendar[start_cal:T]
     bench = panel.bench_close[start_cal:T].copy()
@@ -948,6 +950,7 @@ def simulate_portfolio(
         "equity": equity,
         "bench": bench,
         "costs": float(total_costs),
+        "cost_series": costs_cum,
         "fees": float(fees_total),
         "slippage_cost": float(slippage_total),
         "gross_traded": float(gross_traded),
@@ -1008,6 +1011,15 @@ def _pack_strategy_result(result: dict, split_date: str, cfg: BacktestConfig, cu
     full = compute_metrics(result["equity"], result["bench"])
     is_m = _slice_result_metrics(result, end_date=split_date)
     oos_m = _slice_result_metrics(result, start_date=split_date)
+    # v0.19：与曲线同采样步长的累计成本序列（前端按 3 年窗口取差值得到窗口成本）
+    cost_curve: list[float] = []
+    cs = result.get("cost_series")
+    eq_arr = result["equity"]
+    if cs is not None and len(cs) == len(eq_arr) and len(eq_arr) > 0:
+        idx = list(range(0, len(eq_arr), curve_step))
+        if idx[-1] != len(eq_arr) - 1:
+            idx.append(len(eq_arr) - 1)
+        cost_curve = [round(float(cs[i]), 2) for i in idx]
     return {
         "metrics": {
             "full": _round_metrics(full),
@@ -1015,6 +1027,7 @@ def _pack_strategy_result(result: dict, split_date: str, cfg: BacktestConfig, cu
             "out_of_sample": _round_metrics(oos_m),
         },
         "curve": _curve_points(result["dates"], result["equity"], result["bench"], step=curve_step),
+        "cost_curve": cost_curve,
         "stats": {
             "rebalances": result["rebalances"],
             "trades": result["trades"],

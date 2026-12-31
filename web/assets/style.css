@@ -662,6 +662,7 @@ select { width: auto; }
 }
 #bt-chart { display: block; width: 100%; height: auto; min-height: 210px; }
 .bt-grid-line { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bt-grid-base { stroke: var(--line-strong); stroke-width: 1.2; stroke-dasharray: 2 3; }
 .bt-axis-text { fill: var(--faint); font-size: 10px; font-family: var(--mono); }
 .bt-line-strategy {
   fill: none; stroke: var(--accent); stroke-width: 2.1;

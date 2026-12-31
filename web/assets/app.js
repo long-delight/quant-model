@@ -1405,8 +1405,10 @@
   // ================= Tab 04 滚动回测 & 因子优化 =================
   const BT_POOL_LABEL = { main: "主板", chinext: "创业板", etf: "ETF" };
   const BT_STRATEGY_LABEL = { equal: "等权（现行）", icir: "滚动 IC/IR" };
-  const BT_SPAN_LABEL = { full: "全期", "3y": "近3年", "4y": "近4年" };
-  const btState = { pool: "main", strategy: "equal", span: "full", history: "off" };
+  // v0.19：展示与计算统一采用「近三年」窗口，窗口首日归一为 100% 基准
+  const BT_WINDOW_YEARS = 3;
+  const BT_WINDOW_LABEL = "近3年";
+  const btState = { pool: "main", strategy: "equal", history: "off" };
 
   const fmtRatioPct = (v, digits = 2) => {
     if (v == null || Number.isNaN(Number(v))) return "—";
@@ -1428,13 +1430,36 @@
     return (n > 0 ? "+" : "") + n.toFixed(digits);
   };
 
-  function btSpanStartDate(endDate, span) {
-    if (span === "full" || !endDate) return null;
-    const years = span === "3y" ? 3 : 4;
+  function btWindowStartDate(endDate, years) {
+    if (!endDate) return null;
     const d = new Date(String(endDate) + "T00:00:00Z");
     if (Number.isNaN(d.getTime())) return null;
     d.setUTCFullYear(d.getUTCFullYear() - years);
     return d.toISOString().slice(0, 10);
+  }
+
+  // 规整百分比刻度：选最小步长使刻度数 ≤ 6，返回等间隔的整数百分比刻度（如 80/100/120/140/160%）
+  function nicePctTicks(lo, hi) {
+    const span = Math.max(Number(hi) - Number(lo), 1e-6);
+    const steps = [5, 10, 20, 25, 50, 100, 200, 250, 500];
+    let step = steps[steps.length - 1];
+    for (const s of steps) {
+      if (span / s <= 6) { step = s; break; }
+    }
+    const tLo = Math.floor(lo / step) * step;
+    const tHi = Math.ceil(hi / step) * step;
+    return { lo: tLo, hi: tHi, step };
+  }
+
+  // 由一维净值序列估算年化（5 日采样，用于调参历史图例与叠加曲线）
+  function annFromVals(vals) {
+    const ok = vals.filter((x) => Number.isFinite(Number(x)) && Number(x) > 0);
+    if (ok.length < 4) return null;
+    const first = Number(ok[0]);
+    const last = Number(ok[ok.length - 1]);
+    const total = last / first - 1;
+    const days = (ok.length - 1) * 5;
+    return Math.pow(1 + total, 245 / days) - 1;
   }
 
   // 按 5 日采样净值估算窗口指标（几何年化 / 年化波动 / Sharpe / 最大回撤）
@@ -1473,48 +1498,49 @@
   }
 
   function btCurveSvg(item, opts = {}) {
+    // pts 已归一为百分比净值（窗口首日 = 100%）；overlays.vals 同为百分比
     const pts = opts.pts || (item && item.curve) || [];
     const overlays = opts.overlays || [];
     const splitDate = ((item && item.stats) || {}).split_date;
     if (pts.length < 2) return '<text x="380" y="150" text-anchor="middle" class="bt-axis-text">暂无净值曲线</text>';
     const W = 760, H = 300;
-    const padL = 52, padR = 16, padT = 14, padB = 40;
+    const padL = 56, padR = 16, padT = 14, padB = 40;
     const vals = pts.flatMap((p) => [Number(p[1]), Number(p[2])]).filter((v) => Number.isFinite(v));
     overlays.forEach((ov) => (ov.vals || []).forEach((v) => { if (Number.isFinite(Number(v))) vals.push(Number(v)); }));
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
-    if (hi - lo < 1e-6) { hi += 0.02; lo -= 0.02; }
-    const pad = (hi - lo) * 0.06;
-    lo -= pad; hi += pad;
+    let vLo = Math.min(...vals), vHi = Math.max(...vals);
+    if (!Number.isFinite(vLo) || !Number.isFinite(vHi)) return "";
+    const pad = Math.max((vHi - vLo) * 0.06, 1.5);
+    const ticks = nicePctTicks(vLo - pad, vHi + pad);
+    const lo = ticks.lo, hi = ticks.hi;
     const n = pts.length;
     const xAt = (i) => padL + (i / (n - 1)) * (W - padL - padR);
     const yAt = (v) => padT + (hi - Number(v)) / (hi - lo) * (H - padT - padB);
     let out = "";
-    for (let g = 0; g <= 4; g += 1) {
-      const val = hi - (hi - lo) * g / 4;
-      const y = yAt(val);
-      out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="bt-grid-line"/>`;
-      const isOne = Math.abs(val - 1) < (hi - lo) / 40;
-      out += `<text x="${padL - 7}" y="${(y + 3.2).toFixed(1)}" text-anchor="end" class="bt-axis-text${isOne ? " bt-axis-one" : ""}">${val.toFixed(2)}</text>`;
+    // 纵轴：等间隔规整百分比刻度（整数百分比，100% 基准线加粗强调）
+    for (let v = lo; v <= hi + 1e-6; v += ticks.step) {
+      const y = yAt(v);
+      const isBase = Math.abs(v - 100) < 1e-6;
+      out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="bt-grid-line${isBase ? " bt-grid-base" : ""}"/>`;
+      out += `<text x="${padL - 7}" y="${(y + 3.2).toFixed(1)}" text-anchor="end" class="bt-axis-text${isBase ? " bt-axis-one" : ""}">${Math.round(v)}%</text>`;
     }
     const xIdx = [0, Math.floor((n - 1) / 3), Math.floor(2 * (n - 1) / 3), n - 1];
     xIdx.forEach((i, k) => {
       const anchor = k === 0 ? "start" : k === xIdx.length - 1 ? "end" : "middle";
       out += `<text x="${xAt(i).toFixed(1)}" y="${H - padB + 14}" text-anchor="${anchor}" class="bt-axis-text">${esc(pts[i][0])}</text>`;
     });
-    // 轴标题：纵轴=净值倍数（首日归一为 1），横轴=交易日
-    out += `<text class="bt-axis-title" x="${padL - 6}" y="${padT + 2}" text-anchor="start">净值（首日=1.00）</text>`;
-    out += `<text class="bt-axis-title" transform="rotate(-90 11 ${((H - padB + padT) / 2).toFixed(1)})" x="11" y="${((H - padB + padT) / 2).toFixed(1)}" text-anchor="middle">净值倍数（1.28=+28%）</text>`;
+    // 轴标题：纵轴=窗口百分比净值（首日=100%），横轴=交易日（日期）
+    out += `<text class="bt-axis-title" x="${padL - 6}" y="${padT + 2}" text-anchor="start">净值（%，窗口首日=100%）</text>`;
+    out += `<text class="bt-axis-title" transform="rotate(-90 11 ${((H - padB + padT) / 2).toFixed(1)})" x="11" y="${((H - padB + padT) / 2).toFixed(1)}" text-anchor="middle">累计净值（%，100%=起点）</text>`;
     out += `<text class="bt-axis-title" x="${W - padR}" y="${H - 2}" text-anchor="end">交易日（日期）</text>`;
     if (splitDate) {
       const si = pts.findIndex((p) => p[0] >= splitDate);
-      if (si >= 0) {
+      if (si > 0) {
         const sx = xAt(si);
         out += `<line x1="${sx.toFixed(1)}" y1="${padT}" x2="${sx.toFixed(1)}" y2="${H - padB}" class="bt-split-line"/>`;
         out += `<text x="${(sx + 5).toFixed(1)}" y="${padT + 11}" class="bt-split-text">样本外起点</text>`;
       }
     }
-    // 叠加：最近几次调参版本的历史净值（虚线，颜色区分轮次；断点分段绘制）
+    // 叠加：最近几次调参版本的历史净值（虚线，颜色区分轮次；断点分段绘制；同为窗口首日=100%口径）
     overlays.forEach((ov) => {
       let seg = null;
       const parts = [];
@@ -1549,39 +1575,74 @@
     const strat = (backtest.strategies || {})[btState.pool] || {};
     const item = strat[btState.strategy];
     if (!item) return;
-    const m = item.metrics || {};
-    const full = m.full || {};
-    const oos = m.out_of_sample || {};
     const st = item.stats || {};
     const wh = backtest.weight_history || null;
-    // 按所选期限截取净值窗口（估算口径：沿用全期曲线，不重跑模拟）
-    const spanStart = btSpanStartDate(st.end_date, btState.span);
+    // v0.19：图表、期限选项与全部指标统一以「近3年」窗口为准，窗口首日归一为 100% 基准
     const curveAll = item.curve || [];
-    const pts = spanStart ? curveAll.filter((p) => String(p[0]) >= spanStart) : curveAll;
-    // 调参历史叠加（第 1~N-1 轮为叠加虚线；现行权重即当前策略主线，不重复画线）
+    const winStart = btWindowStartDate(st.end_date, BT_WINDOW_YEARS);
+    let startIdx = winStart ? curveAll.findIndex((p) => String(p[0]) >= winStart) : 0;
+    if (startIdx < 0) startIdx = 0;
+    const rawWin = curveAll.slice(startIdx);
+    const usePts = rawWin.length >= 4 ? rawWin : curveAll; // 极端情况（样本过短）回退全期
+    const usedStartIdx = rawWin.length >= 4 ? startIdx : 0;
+    const s0 = Number(usePts[0][1]) || 1;
+    const b0 = Number(usePts[0][2]) || 1;
+    const pts = usePts.map((p) => [p[0], (Number(p[1]) / s0) * 100, (Number(p[2]) / b0) * 100]);
+    const winStartDate = String(pts[0][0]);
+    const winEndDate = String(pts[pts.length - 1][0]);
+    const estS = estMetrics(usePts, 1);
+    const estB = estMetrics(usePts, 2);
+    // 样本外段（分界日之后的窗口切片；近3年窗口整体位于样本外时与窗口一致）
+    const splitDate = st.split_date || null;
+    const oosRaw = splitDate ? usePts.filter((p) => String(p[0]) >= splitDate) : usePts;
+    const oosPts = oosRaw.length >= 4 ? oosRaw : usePts;
+    const oosEst = estMetrics(oosPts, 1);
+    const oosEstB = estMetrics(oosPts, 2);
+    const initCap = Number(st.initial_capital) || 0;
+    // 窗口交易成本：全期累计成本曲线在窗口首/末点的差值
+    let winCosts = null;
+    const cc = item.cost_curve || [];
+    const ccEnd = usedStartIdx + usePts.length - 1;
+    if (cc.length === curveAll.length && cc[ccEnd] != null) {
+      winCosts = Math.max(Number(cc[ccEnd]) - Number(cc[usedStartIdx] || 0), 0);
+    }
+    const excessAnn = estS && estB ? estS.ann - estB.ann : null;
+    const oosExcess = oosEst && oosEstB ? oosEst.ann - oosEstB.ann : null;
+    const winIncome = initCap && estS ? initCap * estS.total : null;
+    const winFullyOos = splitDate ? winStartDate >= splitDate : false;
+    // 调参历史叠加（每轮在窗口内同样以窗口首日=100% 归一；现行权重即当前策略主线，不重复画线）
     let overlays = [];
-    let overlayIdx = 0;
-    if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions) && wh.dates) {
+    let overlayRounds = [];
+    if (wh && wh.available && Array.isArray(wh.versions) && wh.dates) {
       const wIdx = {};
       wh.dates.forEach((d, i) => { wIdx[String(d)] = i; });
+      let overlayIdx = 0;
       wh.versions.forEach((v) => {
         if (v.key === wh.current_key) return;
-        const vals = pts.map((p) => {
+        const raw = usePts.map((p) => {
           const i = wIdx[String(p[0])];
           return i == null ? NaN : Number((v.nav || [])[i]);
         });
-        overlays.push({ label: `${v.label}（${v.key}）`, cls: `bt-line-h${overlayIdx + 1}`, vals });
+        const firstFin = raw.find((x) => Number.isFinite(x) && x > 0);
+        const vals = raw.map((x) => (Number.isFinite(x) && firstFin > 0 ? (x / firstFin) * 100 : NaN));
+        if (btState.history === "on") {
+          overlays.push({ label: `${v.label}（${v.key}）`, cls: `bt-line-h${overlayIdx + 1}`, vals });
+        }
+        overlayRounds.push({ v, cls: `h${overlayIdx + 1}`, ann: annFromVals(vals) });
         overlayIdx += 1;
       });
+      const curV = wh.versions.find((v) => v.key === wh.current_key) || wh.versions[wh.versions.length - 1];
+      overlayRounds.push({ v: curV, cls: "strategy", ann: estS ? estS.ann : null });
+      overlayRounds.sort((a, b) => (Number(a.v.round) || 0) - (Number(b.v.round) || 0));
     }
     const cards = [
-      { label: `${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(full.annualized_return), cls: clsRatio(full.annualized_return), note: `累计 ${fmtSignedRatioPct(full.total_return)} · 年化波动 ${fmtRatioPct(full.annualized_vol)}`, tip: "含义：几何年化收益率。口径：期末净值^(245/交易日数)−1，已扣全部交易成本。解读：与基准年化同看，波动大时需配合 Sharpe 与最大回撤。" },
-      { label: "年化超额（相对沪深300）", value: fmtSignedRatioPct(full.excess_annualized_return), cls: clsRatio(full.excess_annualized_return), note: `基准年化 ${fmtSignedRatioPct(full.benchmark_annualized_return)} · 信息比率 ${fmt(full.information_ratio, 2)}`, tip: "含义：策略年化−沪深300年化，主动管理增量。口径：两净值各自几何年化后相减。解读：>0 跑赢大盘；信息比率=超额/跟踪误差，>0.5 较好。" },
-      { label: "最大回撤", value: fmtSignedRatioPct(full.max_drawdown), cls: clsRatio(full.max_drawdown), note: `最长回撤持续 ${full.max_drawdown_days == null ? "—" : full.max_drawdown_days} 个交易日`, tip: "含义：净值从历史高点到最低点的最大跌幅。口径：max(1−净值/历史最高)。解读：−30% 表示最坏时缩水三成；对照自身风险承受力。" },
-      { label: "Sharpe（年化，rf=0）", value: fmt(full.sharpe, 2), cls: clsRatio(full.sharpe), note: `日胜率 ${fmtRatioPct(full.daily_win_rate)} · 跑赢基准日占比 ${fmtRatioPct(full.excess_daily_win_rate)}`, tip: "含义：每单位波动换来的收益。口径：年化收益÷年化波动。解读：>1 优秀、0.5~1 可接受、<0.5 偏弱。" },
-      { label: "样本外年化超额", value: fmtSignedRatioPct(oos.excess_annualized_return), cls: clsRatio(oos.excess_annualized_return), note: `样本外累计 ${fmtSignedRatioPct(oos.total_return)} · 样本外最大回撤 ${fmtSignedRatioPct(oos.max_drawdown)}`, tip: "含义：时间后 40%（未参与调参）区间的年化超额，最接近真实未来表现。解读：样本外明显差于样本内→有过拟合嫌疑；仍为正且回撤可控→可信度较高。" },
-      { label: "累计交易成本", value: "¥" + fmt(st.costs, 0), cls: "", note: `约为初始资金 ${fmtRatioPct(st.costs_pct)} · 换手 ${fmt(st.turnover, 1)} 倍 · 成交 ${st.trades == null ? "—" : st.trades} 笔`, tip: "含义：全程佣金+印花税+过户费+滑点总额。口径：佣金万2.5(最低5元)+卖出印花税0.05%+过户费0.001%+滑点0.1%。解读：占初始资金比例过高说明换手偏激进。" },
-      { label: "累计净收入", value: st.ending_equity != null ? "¥" + fmt(st.ending_equity - (st.initial_capital || 0), 0) : "—", cls: st.ending_equity != null && st.ending_equity > (st.initial_capital || 0) ? "up" : "down", note: `期末权益 ¥${fmt(st.ending_equity, 0)} − 初始 ¥${fmt(st.initial_capital, 0)}（已扣全部成本）`, tip: "含义：策略全程净赚金额（扣除全部交易成本后）。口径：期末权益−初始资金，按初始 ¥50,000 整手模拟。解读：绝对金额只对本资金规模有效。" },
+      { label: `${BT_WINDOW_LABEL} · ${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(estS && estS.ann), cls: clsRatio(estS && estS.ann), note: `窗口 ${winStartDate} 起 累计 ${fmtSignedRatioPct(estS && estS.total)} · 年化波动 ${fmtRatioPct(estS && estS.vol)}`, tip: "含义：近3年窗口内的几何年化收益率（窗口首日=100%基准）。口径：窗口末值/首值复利年化（5日采样曲线估算），已扣全部交易成本。解读：与基准同窗年化同看，配合回撤与 Sharpe。" },
+      { label: `年化超额（相对沪深300，${BT_WINDOW_LABEL}）`, value: fmtSignedRatioPct(excessAnn), cls: clsRatio(excessAnn), note: `基准同窗年化 ${fmtSignedRatioPct(estB && estB.ann)} · 基准同窗累计 ${fmtSignedRatioPct(estB && estB.total)}`, tip: "含义：策略年化−沪深300同窗年化，主动管理增量。口径：两条净值各自在近3年窗口内几何年化后相减。解读：>0 跑赢大盘。" },
+      { label: `${BT_WINDOW_LABEL}最大回撤`, value: fmtSignedRatioPct(estS && estS.mdd), cls: clsRatio(estS && estS.mdd), note: `按 ${BT_WINDOW_LABEL}窗口内 5 日采样净值计算`, tip: "含义：窗口内净值从高点到最低点的最大跌幅。口径：max(1−净值/窗口内历史最高)。解读：−20% 即最坏时缩水两成；对照自身风险承受力。" },
+      { label: `Sharpe（${BT_WINDOW_LABEL}，年化 rf=0）`, value: fmt(estS && estS.sharpe, 2), cls: clsRatio(estS && estS.sharpe), note: `年化波动 ${fmtRatioPct(estS && estS.vol)} · 由 5 日采样收益估算`, tip: "含义：窗口内每单位波动换来的收益。口径：窗口年化收益 ÷ 年化波动率。解读：>1 优秀、0.5~1 可接受、<0.5 偏弱。" },
+      { label: "样本外年化超额", value: fmtSignedRatioPct(oosExcess), cls: clsRatio(oosExcess), note: winFullyOos ? `${BT_WINDOW_LABEL}窗口全部位于样本外（分界 ${splitDate}）· 样本外累计 ${fmtSignedRatioPct(oosEst && oosEst.total)} · 最大回撤 ${fmtSignedRatioPct(oosEst && oosEst.mdd)}` : `样本外段 ${splitDate} 起 · 累计 ${fmtSignedRatioPct(oosEst && oosEst.total)} · 最大回撤 ${fmtSignedRatioPct(oosEst && oosEst.mdd)}`, tip: "含义：样本外区间（未参与调参）的窗口年化超额，最接近真实未来表现。口径：窗口内分界日之后的切片重算。解读：样本外仍为正且回撤可控→参数可信度较高。" },
+      { label: `${BT_WINDOW_LABEL}累计交易成本`, value: winCosts == null ? "—" : "¥" + fmt(winCosts, 0), cls: "", note: initCap && winCosts != null ? `约为初始资金 ${fmtRatioPct(winCosts / initCap)} · 按窗口内累计成本差值计` : "", tip: "含义：近3年窗口内支付的佣金+印花税+过户费+滑点总额。口径：累计成本曲线窗口首末差值（佣金万2.5/最低5元、卖出印花税0.05%、过户费0.001%、滑点0.1%）。" },
+      { label: `${BT_WINDOW_LABEL}累计净收入`, value: winIncome == null ? "—" : "¥" + fmt(winIncome, 0), cls: winIncome != null && winIncome >= 0 ? "up" : "down", note: `初始 ¥${fmt(initCap, 0)} × 窗口累计 ${fmtSignedRatioPct(estS && estS.total)} = 期末 ¥${fmt(initCap + Number(winIncome || 0), 0)}（已扣全部成本）`, tip: "含义：按近3年窗口重算的净赚金额（窗口首日=100% 基准，实际资金 ¥50,000 计）。口径：初始资金 × 窗口累计收益率（净值已扣成本）。解读：绝对金额只对本资金规模有效。" },
     ];
     $("bt-summary").innerHTML = cards.map((c) => `
       <div class="sum-card">
@@ -1590,40 +1651,19 @@
         <div class="sum-note">${esc(c.note)}</div>
       </div>`).join("");
     $("bt-curve-note").textContent =
-      `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔 · 阻断买入 ${st.blocked_buys == null ? "—" : st.blocked_buys} 次 / 卖出 ${st.blocked_sells == null ? "—" : st.blocked_sells} 次；曲线每 5 个交易日采样，首日归一为 1。` +
+      `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔；展示与计算统一采用 ${BT_WINDOW_LABEL}窗口（${winStartDate} ~ ${winEndDate}），窗口首日归一为 100% 基准，每 5 个交易日采样。` +
       (wh && wh.available ? `当前为 AI 第 ${wh.current_round} 次调参（权重 ${wh.current_key}）。` : "");
     $("bt-split-label").textContent = st.split_date || "—";
     $("bt-chart").innerHTML = btCurveSvg(item, { pts, overlays });
-    // 期限估算条
     const estEl = $("bt-span-est");
-    if (btState.span !== "full" && pts.length >= 4) {
-      const est = estMetrics(pts, 1);
-      const estB = estMetrics(pts, 2);
-      if (est) {
-        const excessAnn = estB ? est.ann - estB.ann : null;
-        const items = [
-          { k: `年化收益（${BT_SPAN_LABEL[btState.span]}估算）`, v: fmtSignedRatioPct(est.ann), cls: clsRatio(est.ann), n: `累计 ${fmtSignedRatioPct(est.total)}` },
-          { k: "年化超额（估）", v: excessAnn == null ? "—" : fmtSignedRatioPct(excessAnn), cls: clsRatio(excessAnn), n: `基准同窗年化 ${estB ? fmtSignedRatioPct(estB.ann) : "—"}` },
-          { k: "最大回撤（估）", v: fmtSignedRatioPct(est.mdd), cls: "", n: "按采样净值序列计" },
-          { k: "Sharpe（估）", v: fmt(est.sharpe, 2), cls: clsRatio(est.sharpe), n: `年化波动 ${fmtRatioPct(est.vol)}` },
-        ];
-        estEl.innerHTML = `<span class="est-title">${esc(BT_SPAN_LABEL[btState.span])}窗口（${esc(pts[0][0])} 起）· 按现有净值曲线截窗估算，非重新模拟</span>`
-          + items.map((c) => `<span class="est-card"><span class="est-k">${esc(c.k)}</span><b class="${c.cls}">${esc(c.v)}</b><span class="est-n">${esc(c.n)}</span></span>`).join("");
-      } else {
-        estEl.innerHTML = "";
-      }
-    } else {
-      estEl.innerHTML = "";
-    }
-    // 调参历史图例
+    if (estEl) estEl.innerHTML = "";
+    // 调参历史图例（窗口重算年化）
     const histLegendEl = $("bt-history-legend");
     if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions)) {
-      const idxMap = wh.versions.filter((v) => v.key !== wh.current_key);
-      histLegendEl.innerHTML = wh.versions.map((v) => {
-        const isCur = v.key === wh.current_key;
-        const cls = isCur ? "strategy" : `h${idxMap.indexOf(v) + 1}`;
-        const mm = v.metrics || {};
-        return `<span><i class="lg-line ${cls}"></i>${esc(v.label)}（${esc(v.key)}） 年化 ${fmtSignedRatioPct(mm.annualized_return)}</span>`;
+      histLegendEl.innerHTML = overlayRounds.map((r) => {
+        const mm = r.v.metrics || {};
+        const annTxt = r.ann != null ? fmtSignedRatioPct(r.ann) : fmtSignedRatioPct(mm.annualized_return);
+        return `<span><i class="lg-line ${r.cls}"></i>${esc(r.v.label)}（${esc(r.v.key)}） 年化 ${annTxt}</span>`;
       }).join("");
     } else {
       histLegendEl.innerHTML = "";
@@ -1653,7 +1693,8 @@
       (backtest.weight_history && backtest.weight_history.available)
         ? `<span class="chip accent">AI 调参次数 <b>第 ${backtest.weight_history.current_round} 次</b>（现行权重 ${esc(backtest.weight_history.current_key)}）</span>`
         : "",
-      `<span class="chip accent">回测区间 <b>${esc(d.backtest_start || "—")} ~ ${esc(d.backtest_end || "—")}</b></span>`,
+      `<span class="chip accent">统计口径 <b>近3年窗口（窗口首日=100% 基准）</b></span>`,
+      `<span class="chip accent">回测数据区间 <b>${esc(d.backtest_start || "—")} ~ ${esc(d.backtest_end || "—")}</b></span>`,
       `<span class="chip">调仓信号 <b>${esc(d.rebalance_anchors || "—")}</b> 次</span>`,
       `<span class="chip">样本外起点 <b>${esc(d.split_date || "—")}</b></span>`,
       `<span class="chip">基准 <b>${esc(d.benchmark || "沪深300")}</b></span>`,
@@ -1995,13 +2036,6 @@
     if (!btn) return;
     btState.strategy = btn.dataset.btStrategy;
     document.querySelectorAll("#bt-strategy-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    renderBtSelection();
-  });
-  $("bt-span-toggle").addEventListener("click", (e) => {
-    const btn = e.target.closest(".seg-btn[data-bt-span]");
-    if (!btn) return;
-    btState.span = btn.dataset.btSpan;
-    document.querySelectorAll("#bt-span-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
     renderBtSelection();
   });
   $("bt-history-toggle").addEventListener("click", (e) => {
