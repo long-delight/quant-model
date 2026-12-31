@@ -1,7 +1,7 @@
 {
-  "_comment": "v2 定义修订版权重：沿用 v1 等权（全部 1.0），用于隔离定义变化的影响。方向=沿用v1。方向校准与分簇权重只做过消融，不写入默认v2。",
+  "_comment": "v2 定义修订版权重：沿用 v1 等权（全部 1.0），用于隔离定义变化的影响；v0.16 新增 6 个因子在 v1/v2 定义相同，同样计 1.0。",
   "factor_set": "v2",
-  "updated_at": "2026-12-27",
+  "updated_at": "2026-12-31",
   "factors": {
     "position": 1.0,
     "volume": 1.0,
@@ -20,6 +20,12 @@
     "vol_shrink": 1.0,
     "ret5_rev": 1.0,
     "low_upper_shadow": 1.0,
-    "amp_compress": 1.0
+    "amp_compress": 1.0,
+    "vol_stability": 1.0,
+    "max_ret": 1.0,
+    "amihud": 1.0,
+    "neg_skew": 1.0,
+    "overnight": 1.0,
+    "low_turnover": 1.0
   }
 }

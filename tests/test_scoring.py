@@ -118,8 +118,11 @@ class TestScoringIntegration(unittest.TestCase):
         # 写入临时权重文件路径通过 monkeypatch 方式不可直接传，验证 resolve_weights 可读默认文件
         from quantlab.scoring import resolve_weights
 
+        from quantlab.factors import get_factors
+
         weights, rows = resolve_weights()
-        self.assertEqual(len(rows), 18)
+        self.assertEqual(len(rows), len(get_factors()))
+        self.assertEqual(len(rows), 24)
         self.assertAlmostEqual(sum(r["weight_norm"] for r in rows), 1.0, places=4)
 
 

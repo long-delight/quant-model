@@ -92,6 +92,8 @@ def compute_factor_arrays_v2(
     low: np.ndarray,
     close: np.ndarray,
     volume: np.ndarray,
+    amount: np.ndarray | None = None,
+    turnover: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """逐日向量化计算 v2 的 18 个连续因子（按 trade_date 升序）。"""
     open_ = np.asarray(open_, dtype=np.float64)
@@ -99,6 +101,8 @@ def compute_factor_arrays_v2(
     low = np.asarray(low, dtype=np.float64)
     close = np.asarray(close, dtype=np.float64)
     volume = np.asarray(volume, dtype=np.float64)
+    amt = np.asarray(amount, dtype=np.float64) if amount is not None else None
+    to = np.asarray(turnover, dtype=np.float64) if turnover is not None else None
     n = len(close)
     out: dict[str, np.ndarray] = {}
     if n == 0:
@@ -266,10 +270,39 @@ def compute_factor_arrays_v2(
     arr[ok] = -(amp10[ok] / amp60[ok])
     out["amp_compress"] = arr
 
+    # ======================= v0.16 新增参考因子（与 v1 相同定义） =======================
+    ret = _empty(n)
+    if n > 1:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ret[1:] = np.where(close[:-1] > 0, close[1:] / close[:-1] - 1.0, np.nan)
+    vstd20 = pd.Series(volume, dtype=float).rolling(20, min_periods=20).std(ddof=0).to_numpy()
+    vmean20 = _roll_mean(volume, 20)
+    a = _empty(n); ok = np.isfinite(vstd20) & np.isfinite(vmean20) & (vmean20 > 0)
+    a[ok] = -(vstd20[ok] / vmean20[ok]); out["vol_stability"] = a
+    out["max_ret"] = -pd.Series(ret, dtype=float).rolling(20, min_periods=20).max().to_numpy()
+    a = np.full(n, np.nan, dtype=float)
+    if amt is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = np.where(np.isfinite(ret) & (amt > 0), np.abs(ret) / np.where(amt > 0, amt, np.nan) * 1e8, np.nan)
+        a = pd.Series(x, dtype=float).rolling(20, min_periods=20).mean().to_numpy()
+    out["amihud"] = a
+    out["neg_skew"] = -pd.Series(ret, dtype=float).rolling(60, min_periods=60).skew().to_numpy()
+    gap = _empty(n)
+    if n > 1:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gap[1:] = np.where(close[:-1] > 0, open_[1:] / close[:-1] - 1.0, np.nan)
+    out["overnight"] = _roll_mean(gap, 60)
+    a = np.full(n, np.nan, dtype=float)
+    if to is not None:
+        a = -pd.Series(to, dtype=float).rolling(20, min_periods=20).mean().to_numpy()
+    out["low_turnover"] = a
+
     # 按 min_bars 截断初始不可用段
     for f in V2_FACTORS:
         if f.key in out and f.min_bars > 1:
-            out[f.key][: f.min_bars - 1] = np.nan
+            arr = np.array(out[f.key], dtype=float, copy=True)
+            arr[: f.min_bars - 1] = np.nan
+            out[f.key] = arr
     return out
 
 
@@ -383,4 +416,25 @@ V2_FACTORS: list[FactorDef] = [
         formula="-(mean(amp,10)/mean(amp,60))",
         provisional=True, min_bars=61, func=None,
     ),
+]
+
+V2_FACTORS += [
+    FactorDef(key="vol_stability", label="量能稳定", category="量能", direction=1, source="v0.16新增（与v1相同）",
+              description="近20日成交量变异系数取负，量能越稳定越好。", formula="-std(volume,20)/mean(volume,20)",
+              provisional=True, min_bars=20, func=None),
+    FactorDef(key="max_ret", label="最大单日涨幅", category="风险", direction=1, source="v0.16新增（与v1相同）",
+              description="近20日最大单日涨幅取负，规避彩票型股票。", formula="-max(ret,20)",
+              provisional=True, min_bars=21, func=None),
+    FactorDef(key="amihud", label="Amihud非流动性", category="流动性", direction=1, source="v0.16新增（与v1相同）",
+              description="近20日 |收益|/成交额 均值×1e8，流动性越差值越高。", formula="mean(|ret|/amount,20)×1e8",
+              provisional=True, min_bars=21, func=None),
+    FactorDef(key="neg_skew", label="低偏度", category="形态", direction=1, source="v0.16新增（与v1相同）",
+              description="近60日日收益偏度取负，低偏度更优。", formula="-skew(ret,60)",
+              provisional=True, min_bars=61, func=None),
+    FactorDef(key="overnight", label="隔夜动量", category="量价", direction=1, source="v0.16新增（与v1相同）",
+              description="近60日隔夜跳空收益均值。", formula="mean(open_t/close_{t-1}-1,60)",
+              provisional=True, min_bars=61, func=None),
+    FactorDef(key="low_turnover", label="低换手", category="流动性", direction=1, source="v0.16新增（与v1相同）",
+              description="近20日平均换手率取负，低换手更优。", formula="-mean(turnover,20)",
+              provisional=True, min_bars=20, func=None),
 ]

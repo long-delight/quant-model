@@ -94,7 +94,7 @@ class BacktestConfig:
     review_horizon: int = 5
     regime_band: float = 0.08
     direction_t_threshold: float = 1.96
-    factor_set: str = "v1"  # v1=原始18因子基线；v2=去饱和连续化+分簇权重
+    factor_set: str = "v1"  # v1=24因子第一版优化基线；v2=去饱和连续化+等权（实验版）
 
     def meta(self) -> dict:
         d = asdict(self)
@@ -319,7 +319,7 @@ def load_market_panel(
     progress(f"[回测] 载入 {N} 只标的并计算 {A} 个锚点的 {F} 个历史因子 ...")
     for j, code in enumerate(codes):
         rows = conn.execute(
-            "SELECT trade_date, open, high, low, close, volume FROM daily_bars "
+            "SELECT trade_date, open, high, low, close, volume, amount, turnover FROM daily_bars "
             "WHERE code=? ORDER BY trade_date",
             (code,),
         ).fetchall()
@@ -332,6 +332,8 @@ def load_market_panel(
         l = np.fromiter((r["low"] for r in rows), dtype=np.float64, count=n)
         c = np.fromiter((r["close"] for r in rows), dtype=np.float64, count=n)
         v = np.fromiter((r["volume"] for r in rows), dtype=np.float64, count=n)
+        amt = np.fromiter((r["amount"] if r["amount"] is not None else np.nan for r in rows), dtype=np.float64, count=n)
+        tor = np.fromiter((r["turnover"] if r["turnover"] is not None else np.nan for r in rows), dtype=np.float64, count=n)
         open_[ti, j] = o
         close_[ti, j] = c
         volume_[ti, j] = v
@@ -344,7 +346,7 @@ def load_market_panel(
             bar_count_anchor[valid, j] = cnt[pos_clip[valid]]
         if n < 20:
             continue
-        fac = compute_factor_arrays(o, h, l, c, v, version=cfg.factor_set)
+        fac = compute_factor_arrays(o, h, l, c, v, version=cfg.factor_set, amount=amt, turnover=tor)
         if valid.any():
             sel = pos_clip[valid]
             for fi, key in enumerate(factor_keys):
@@ -558,7 +560,7 @@ def compute_factor_ic(panel: MarketPanel, *, progress: Progress = _noop) -> dict
 
     # 因子统计
     n_tests = len(keys) * len(IC_HORIZONS)
-    # Bonferroni 阈值：双侧 alpha=0.05 / 18 个因子（主检验用 5 日，因 5 日锚点不重叠）
+    # Bonferroni 阈值：双侧 alpha=0.05 / 因子数（主检验用 5 日，因 5 日锚点不重叠）
     z_crit = NormalDist().inv_cdf(1.0 - 0.025 / len(keys))
     factor_rows = []
     for fi, key in enumerate(keys):
@@ -1193,7 +1195,7 @@ def _overfitting_summary(strategies: dict, sensitivity: dict, factor_ic: dict, p
             },
             {
                 "name": "多重检验",
-                "detail": f"18 因子 Bonferroni 双侧阈值 |t|≥{mt['bonferroni_t_crit_two_sided']}（5日IC，已按打分方向调整）：正向显著 {mt['significant_5d_count']} 个，方向相反显著 {mt['wrong_direction_5d_count']} 个。",
+                "detail": f"{mt.get('n_factors', '')} 因子 Bonferroni 双侧阈值 |t|≥{mt['bonferroni_t_crit_two_sided']}（5日IC，已按打分方向调整）：正向显著 {mt['significant_5d_count']} 个，方向相反显著 {mt['wrong_direction_5d_count']} 个。",
                 "status": "good" if mt["significant_5d_count"] > 0 and mt["wrong_direction_5d_count"] == 0 else "warn",
             },
             {
@@ -1360,7 +1362,7 @@ def run_backtest(
             "参数敏感性：主板等权，TopK∈{3,5,8,10} × 调仓间隔∈{10,20,40} 个交易日，共12组；不据此反向优选参数。",
             "调仓相位敏感性：保持每20个交易日调仓不变，仅把首次调仓锚点在 0~3 四个周度锚点间平移，重跑4条路径；若后段年化超额范围很宽，说明结果高度依赖单一路径、稳健性不足。",
             "因子复核：前段（2017-05~2022-12）判定方向、后段（2023-01起）只验证；后段曾被 v0.3 使用，不是首次盲测。IC 已按当前打分方向调整；建议方向只用于候选对照，不自动改配置。",
-            "因子IC：18因子在股票池的1/5/10/20日截面Spearman秩相关，已乘以打分方向（正值=按当前打分方向有效，负值=当前方向相反）；多重检验用Bonferroni（18因子，双侧α=0.05）阈值，5日IC为主检验（周度锚点不重叠）。",
+            f"因子IC：{len(panel.factor_keys)} 因子在股票池的1/5/10/20日截面Spearman秩相关，已乘以打分方向（正值=按当前打分方向有效，负值=当前方向相反）；多重检验用Bonferroni（{len(panel.factor_keys)} 因子，双侧α=0.05）阈值，5日IC为主检验（周度锚点不重叠）。",
             "基准：沪深300指数（sh000300）收盘价；组合首日归一化，基准同日归一化。",
         ],
         "limitations": [

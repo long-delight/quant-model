@@ -1,4 +1,4 @@
-"""历史因子面板：把已注册的 18 个日线因子按「逐日全历史」方式向量化计算。
+"""历史因子面板：把已注册的 24 个日线因子按「逐日全历史」方式向量化计算。
 
 为什么需要它：
 - 打分模块的 `compute_factors(df)` 只计算最新一天，适合每日选股；
@@ -95,6 +95,8 @@ def compute_factor_arrays(
     close: np.ndarray,
     volume: np.ndarray,
     version: str = "v1",
+    amount: np.ndarray | None = None,
+    turnover: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """对单只标的逐日计算全部已注册因子。version='v2' 时计算去饱和连续化的 v2 定义。"""
     if str(version).lower() in ("v2", "2"):
@@ -106,6 +108,8 @@ def compute_factor_arrays(
     low = np.asarray(low, dtype=np.float64)
     close = np.asarray(close, dtype=np.float64)
     volume = np.asarray(volume, dtype=np.float64)
+    amt = np.asarray(amount, dtype=np.float64) if amount is not None else None
+    to = np.asarray(turnover, dtype=np.float64) if turnover is not None else None
     n = len(close)
     out: dict[str, np.ndarray] = {}
     if n == 0:
@@ -170,9 +174,9 @@ def compute_factor_arrays(
     arr = 100.0 - (atr / close) * 100.0 * 12.0
     out["volatility"] = _clip_arr(arr)
 
-    # 5) bias
-    arr = 50.0 + np.maximum(0.0, (ma20 - close) / ma20 * 100.0) * 8.0
-    out["bias"] = _clip_arr(arr)
+    # 5) bias（v0.16：MA60 连续乖离 (MA60-close)/MA60×100，不再截断）
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out["bias"] = np.where(ma60 > 0, (ma60 - close) / ma60 * 100.0, np.nan)
 
     # 6) oversold
     delta = _empty(n)
@@ -180,8 +184,8 @@ def compute_factor_arrays(
         delta[1:] = np.diff(close)
     gain = np.where(np.isnan(delta), np.nan, np.maximum(delta, 0.0))
     loss = np.where(np.isnan(delta), np.nan, np.maximum(-delta, 0.0))
-    avg_gain = _wild_ewm(gain, 1.0 / 6.0, 6)
-    avg_loss = _wild_ewm(loss, 1.0 / 6.0, 6)
+    avg_gain = _wild_ewm(gain, 1.0 / 24.0, 24)
+    avg_loss = _wild_ewm(loss, 1.0 / 24.0, 24)
     rsi = _empty(n)
     ok = np.isfinite(avg_gain) & np.isfinite(avg_loss)
     both_zero = ok & (avg_loss == 0) & (avg_gain == 0)
@@ -239,13 +243,16 @@ def compute_factor_arrays(
     arr[ok & (up4 >= dn4)] += 50.0
     out["price_volume"] = _clip_arr(arr)
 
-    # 10) lower_shadow
+    # 10) lower_shadow（v0.16：近20日下影线占振幅比例的均值，连续 0~1）
     rng = high - low
     lower = np.minimum(open_, close) - low
+    valid = rng > 0
     with np.errstate(invalid="ignore", divide="ignore"):
-        cond = (rng > 0) & (lower / rng >= 0.45) & (close >= open_)
-    cnt20 = _roll_sum(cond.astype(float), 20)
-    out["lower_shadow"] = _clip_arr(cnt20 * 25.0)
+        ratio = np.where(valid, lower / np.where(valid, rng, 1.0), 0.0)
+    s_sum = _roll_sum(np.where(valid, ratio, 0.0), 20)
+    s_cnt = _roll_sum(valid.astype(float), 20)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out["lower_shadow"] = np.where(s_cnt > 0, s_sum / np.where(s_cnt > 0, s_cnt, np.nan), np.nan)
 
     # 11) ma5_pressure_days
     with np.errstate(invalid="ignore"):
@@ -282,12 +289,12 @@ def compute_factor_arrays(
     )
     out["pv_corr"] = np.where(np.isfinite(corr20), -corr20, np.nan)
 
-    # 15) vol_shrink
-    recent5 = _roll_mean(volume, 5)
-    prior20 = _shift(_roll_mean(volume, 20), 5)
+    # 15) vol_shrink（v0.16：近10日均量 / 前60日均量）
+    recent10 = _roll_mean(volume, 10)
+    prior60 = _shift(_roll_mean(volume, 60), 10)
     arr = _empty(n)
-    ok = np.isfinite(prior20) & (prior20 > 0)
-    arr[ok] = -(recent5[ok] / prior20[ok])
+    ok = np.isfinite(prior60) & (prior60 > 0) & np.isfinite(recent10)
+    arr[ok] = -(recent10[ok] / prior60[ok])
     out["vol_shrink"] = arr
 
     # 16) ret5_rev
@@ -308,20 +315,65 @@ def compute_factor_arrays(
     # 当窗口内 rng 全为 0 时 pandas 返回 NaN
     out["low_upper_shadow"] = -mean_ratio * 100.0
 
-    # 18) amp_compress
+    # 18) amp_compress（v0.16：近20日平均振幅 / 近120日平均振幅）
     with np.errstate(invalid="ignore", divide="ignore"):
         amp = np.where(close != 0, (high - low) / close, np.nan)
-    amp10 = _roll_mean(amp, 10)
-    amp60 = _roll_mean(amp, 60)
+    amp20 = _roll_mean(amp, 20)
+    amp120 = _roll_mean(amp, 120)
     arr = _empty(n)
-    ok = np.isfinite(amp10) & np.isfinite(amp60) & (amp60 > 0)
-    arr[ok] = -(amp10[ok] / amp60[ok])
+    ok = np.isfinite(amp20) & np.isfinite(amp120) & (amp120 > 0)
+    arr[ok] = -(amp20[ok] / amp120[ok])
     out["amp_compress"] = arr
+
+    # ======================= v0.16 新增参考因子 =======================
+    # 19) vol_stability：近20日量能变异系数（std ddof=0 / mean）取负
+    vol_std20 = pd.Series(volume, dtype=float).rolling(20, min_periods=20).std(ddof=0).to_numpy()
+    vol_mean20 = _roll_mean(volume, 20)
+    arr = _empty(n)
+    ok = np.isfinite(vol_std20) & np.isfinite(vol_mean20) & (vol_mean20 > 0)
+    arr[ok] = -(vol_std20[ok] / vol_mean20[ok])
+    out["vol_stability"] = arr
+
+    # 20) max_ret：近20日最大单日涨幅（日收益率）取负
+    ret = _empty(n)
+    if n > 1:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ret[1:] = np.where(close[:-1] > 0, close[1:] / close[:-1] - 1.0, np.nan)
+    max20 = pd.Series(ret, dtype=float).rolling(20, min_periods=20).max().to_numpy()
+    out["max_ret"] = -max20
+
+    # 21) amihud：mean(|ret| / amount, 20) × 1e8
+    arr = np.full(n, np.nan, dtype=float)
+    if amt is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = np.where(np.isfinite(ret) & (amt > 0), np.abs(ret) / np.where(amt > 0, amt, np.nan) * 1e8, np.nan)
+        arr = pd.Series(x, dtype=float).rolling(20, min_periods=20).mean().to_numpy()
+    out["amihud"] = arr
+
+    # 22) neg_skew：近60日日收益偏度取负
+    sk60 = pd.Series(ret, dtype=float).rolling(60, min_periods=60).skew().to_numpy()
+    out["neg_skew"] = -sk60
+
+    # 23) overnight：近60日隔夜跳空均值
+    gap = _empty(n)
+    if n > 1:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gap[1:] = np.where(close[:-1] > 0, open_[1:] / close[:-1] - 1.0, np.nan)
+    out["overnight"] = _roll_mean(gap, 60)
+
+    # 24) low_turnover：近20日平均换手率取负
+    arr = np.full(n, np.nan, dtype=float)
+    if to is not None:
+        m20 = pd.Series(to, dtype=float).rolling(20, min_periods=20).mean().to_numpy()
+        arr = -m20
+    out["low_turnover"] = arr
 
     # 按各因子声明的 min_bars 截断（与 compute_factors 的 len(df) < min_bars 一致）
     for f in get_factors():
         if f.key in out:
             m = int(f.min_bars)
             if m > 1:
-                out[f.key][: m - 1] = np.nan
+                arr = np.array(out[f.key], dtype=float, copy=True)
+                arr[: m - 1] = np.nan
+                out[f.key] = arr
     return out

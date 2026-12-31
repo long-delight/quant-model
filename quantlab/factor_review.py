@@ -401,7 +401,7 @@ def build_factor_review(
         findings.append(f"缺失率较高（≥15%）：{txt}。主要来自上市时间不足 80 个交易日的长窗口因子限制，需注意小样本/次新阶段的覆盖差异。")
     provisional_cnt = sum(1 for f in get_factors(panel.factor_set) if f.provisional)
     findings.append(
-        f"定义来源核对：18 个因子中 {provisional_cnt} 个为『口径暂定』（朋友的截图未给完整公式，按业界通用口径实现），仅 {18 - provisional_cnt} 个为模板明确口径；拿到原始定义后应逐项校准。"
+        f"定义来源核对：{len(factors)} 个因子中 {provisional_cnt} 个为『口径暂定』（按业界通用/公开口径实现），仅 {len(factors) - provisional_cnt} 个为模板明确口径；拿到原始定义后应逐项校准。"
     )
 
     summary_text = (

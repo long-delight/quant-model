@@ -153,7 +153,7 @@
       { label: "创业板 · 参考", value: chEligible, cls: "", note: `单独排名，不与主板混排` },
       { label: "ETF 池 · 可执行", value: etfEligible, cls: "", note: `宽基 / 行业主题 / 跨境` },
       { label: "风险/资金剔除", value: riskCount, cls: "", note: "MA5压制>5天 或 一手>账户40%" },
-      { label: "已实现因子", value: (factorsData.implemented || []).length, cls: "", note: "等权起步 · 权重可配置" },
+      { label: "已实现因子", value: (factorsData.implemented || []).length, cls: "", note: "证据权重 v1.1 · 可配置" },
     ];
     $("score-summary").innerHTML = cards.map((c) => `
       <div class="sum-card">

@@ -47,9 +47,11 @@ class TestFactorLibrary(unittest.TestCase):
         self.assertEqual(set(vals), set(REGISTRY))
         for key, val in vals.items():
             self.assertIsNotNone(val, f"{key} 不应为 None")
-        for key in ("position", "volume", "momentum", "volatility", "bias", "oversold"):
+        for key in ("position", "volume", "momentum", "volatility", "oversold"):
             self.assertGreaterEqual(vals[key], 0.0, key)
             self.assertLessEqual(vals[key], 100.0, key)
+        # v0.16：bias 改为 MA60 连续乖离，可为负；新因子不强制 0~100 截断
+        self.assertIsInstance(vals["bias"], float)
         self.assertGreaterEqual(vals["ma5_pressure_days"], 0.0)
 
     def test_position_direction(self):
@@ -98,7 +100,9 @@ class TestFactorLibrary(unittest.TestCase):
         df["high"] = df["high"].where(df["high"] != 10.0, 10.15)
         df["low"] = df["low"].where(df["low"] != 10.0, 9.95)
         vals = compute_factors(df)
-        self.assertGreaterEqual(vals["lower_shadow"], 25.0)
+        # v0.16：探底回升改为近20日下影线占振幅比例的均值（连续 0~1），不再是天数×25
+        self.assertGreater(vals["lower_shadow"], 0.2)
+        self.assertLessEqual(vals["lower_shadow"], 1.0)
 
 
 if __name__ == "__main__":

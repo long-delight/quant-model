@@ -25,7 +25,7 @@ class TestFactorV2(unittest.TestCase):
         v1 = {f.key: f for f in get_factors("v1")}
         v2 = {f.key: f for f in get_factors("v2")}
         self.assertEqual(list(v1.keys()), list(v2.keys()))
-        self.assertEqual(len(v2), 18)
+        self.assertEqual(len(v2), len(v1))
         for k in v1:
             self.assertEqual(v2[k].direction, v1[k].direction, f"v2 {k} 应沿用 v1 方向")
         w = json.loads(V2_WEIGHTS_PATH.read_text(encoding="utf-8"))["factors"]

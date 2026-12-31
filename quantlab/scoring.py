@@ -88,7 +88,7 @@ def run_scoring(
 
     progress(f"[scoring] 交易日 {trade_date}，载入证券与日线窗口 ...")
     sec = store.load_securities(conn)
-    bars = store.load_bars_window(conn, trade_date, n_dates=140)
+    bars = store.load_bars_window(conn, trade_date, n_dates=200)  # v0.16：最长因子窗口 120 + 缓冲，覆盖全部 24 因子
     if bars.empty:
         raise RuntimeError("窗口内日线为空")
 
