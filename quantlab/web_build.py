@@ -166,6 +166,18 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         autodata_summary = _jloads(store.get_meta(conn, "autodata_summary"), None)
     except Exception:  # noqa: BLE001
         autodata_rules, autodata_summary = None, None
+    # v0.19：昨日排名 Top30 快照（缓存于 meta，按最新交易日失效；只读回溯，不写当日打分）
+    yt = _jloads(store.get_meta(conn, "yesterday_top"), None)
+    if not yt or not yt.get("available") or yt.get("latest_date") != trade_date:
+        try:
+            from .yesterday_top import build_yesterday_top
+
+            yt = build_yesterday_top(conn, top_n=30)
+            store.set_meta(conn, "yesterday_top", yt)
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - 昨日快照失败不影响主构建
+            yt = {"available": False, "reason": f"昨日排名计算失败：{exc}"}
+
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
@@ -191,6 +203,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "top": {"main": TOP_MAIN, "chinext": TOP_CHINEXT, "etf": TOP_ETF},
             "stocks": stocks,
             "details": details,
+            "yesterday_top": yt,
         },
         "market": market,
         "backtest": backtest,

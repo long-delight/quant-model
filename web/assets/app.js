@@ -112,6 +112,97 @@
 
   // ================= Tab 01 选股打分 =================
   const state = { pool: "main", onlyEligible: true, search: "", sort: "rank", limit: 80 };
+  // v0.19：Tab01 分栏（今日选股打分 / 昨日Top30 / 自选）
+  const t1State = { mode: "today" };
+  const FAV_KEY = "quantlab_watchlist_v1";
+  const favStore = { list: [], loaded: false };
+
+  function favLoad() {
+    if (favStore.loaded) return;
+    favStore.loaded = true;
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(FAV_KEY) : null;
+      const arr = raw ? JSON.parse(raw) : [];
+      favStore.list = Array.isArray(arr) ? arr.filter((x) => x && /^\d{6}$/.test(String(x.c))) : [];
+    } catch (e) { favStore.list = []; }
+  }
+  function favSave() {
+    try { if (window.localStorage) window.localStorage.setItem(FAV_KEY, JSON.stringify(favStore.list)); } catch (e) { /* 忽略 */ }
+  }
+  function favHas(code) {
+    favLoad();
+    return favStore.list.some((x) => String(x.c) === String(code));
+  }
+  function favResolve(code) {
+    code = String(code || "");
+    const s = (scoresData.stocks || []).find((x) => String(x.c) === code);
+    if (s) return { c: code, n: s.n, pool: s.p, board: s.b, cl: s.cl, pc: s.pc, am: s.am, to: s.to, sc: s.sc, rk: s.rk, el: s.el, src: "scores" };
+    const bmD = bmData();
+    const ex = bmD && bmD.extra ? bmD.extra[code] : null;
+    if (Array.isArray(ex) && (ex[0] || ex[1] != null)) {
+      return {
+        c: code, n: ex[0] || code, pool: null, board: ex[5] || "",
+        cl: ex[1] == null ? null : Number(ex[1]), pc: ex[2] == null ? null : Number(ex[2]),
+        am: ex[3] == null ? null : Number(ex[3]), to: ex[4] == null ? null : Number(ex[4]),
+        sc: null, rk: null, src: "board_members",
+      };
+    }
+    const sig = signalsData && signalsData.stocks ? signalsData.stocks[code] : null;
+    if (sig && sig.n) {
+      return {
+        c: code, n: sig.n, pool: sig.p || null, board: null,
+        cl: sig.cl == null ? null : Number(sig.cl), pc: sig.pc == null ? null : Number(sig.pc),
+        am: sig.am == null ? null : Number(sig.am), to: null, sc: null, rk: null, src: "signals",
+      };
+    }
+    return { c: code, n: code, pool: null, board: null, cl: null, pc: null, am: null, to: null, sc: null, rk: null, src: "none" };
+  }
+  function favBtnHtml(code, name) {
+    const on = favHas(code);
+    return `<button class="fav-btn${on ? " on" : ""}" type="button" data-fav-toggle="${esc(code)}" data-fav-name="${esc(name || "")}" title="${on ? "移出自选" : "加入自选"}" aria-label="${on ? "移出自选" : "加入自选"}">${on ? "★" : "☆"}</button>`;
+  }
+  function syncFavUI() {
+    favLoad();
+    document.querySelectorAll("[data-fav-toggle]").forEach((btn) => {
+      const on = favHas(btn.getAttribute("data-fav-toggle"));
+      if (btn.classList.contains("btn")) {
+        btn.textContent = on ? "★ 已加自选（点击移出）" : "☆ 加入自选";
+        btn.classList.toggle("fav-on", on);
+        return;
+      }
+      btn.classList.toggle("on", on);
+      btn.textContent = on ? "★" : "☆";
+      btn.title = on ? "移出自选" : "加入自选";
+      btn.setAttribute("aria-label", on ? "移出自选" : "加入自选");
+    });
+    const cnt = $("fav-count-inline");
+    if (cnt) cnt.textContent = String(favStore.list.length);
+    const chips = $("fav-chips");
+    if (chips) chips.innerHTML = `<span class="chip accent">自选 <b>${favStore.list.length}</b> 只</span><span class="chip">仅保存在本浏览器</span>`;
+  }
+  function favToggle(code, name) {
+    favLoad();
+    code = String(code || "").trim();
+    if (!/^\d{6}$/.test(code)) return;
+    const i = favStore.list.findIndex((x) => String(x.c) === code);
+    if (i >= 0) {
+      favStore.list.splice(i, 1);
+    } else {
+      const d = favResolve(code);
+      favStore.list.unshift({ c: code, n: name || d.n || code, ts: Date.now() });
+    }
+    favSave();
+    syncFavUI();
+    if (t1State.mode === "fav") renderFavTable();
+  }
+  // 全局捕获：点击 ☆/移除按钮时不触发所在行的详情弹窗
+  document.addEventListener("click", (e) => {
+    const fb = e.target && e.target.closest ? e.target.closest("[data-fav-toggle]") : null;
+    if (!fb) return;
+    e.preventDefault();
+    e.stopPropagation();
+    favToggle(fb.getAttribute("data-fav-toggle"), fb.getAttribute("data-fav-name"));
+  }, true);
 
   function stocksInPool(pool) {
     return (scoresData.stocks || []).filter((s) => s.p === pool);
@@ -201,7 +292,7 @@
     const shown = arr.slice(0, state.limit);
     const poolLabel = POOL_LABEL[state.pool] || state.pool;
     if (!shown.length) {
-      $("scores-tbody").innerHTML = `<tr><td colspan="9"><div class="notice" style="margin:0">当前筛选下没有标的。可取消“仅显示可执行”或切换标的池。</div></td></tr>`;
+      $("scores-tbody").innerHTML = `<tr><td colspan="10"><div class="notice" style="margin:0">当前筛选下没有标的。可取消“仅显示可执行”或切换标的池。</div></td></tr>`;
     } else {
       $("scores-tbody").innerHTML = shown.map((s) => {
         const tagCls = s.p === "etf" ? "etf" : s.b === "chinext" ? "chinext" : "main";
@@ -222,6 +313,7 @@
             </div>
           </td>
           <td>${flagHtml(s.fl)}</td>
+          <td>${favBtnHtml(s.c, s.n)}</td>
         </tr>`;
       }).join("");
     }
@@ -423,6 +515,44 @@
       .then(done, done);
   }
 
+  // ---- 所属板块 / 所属概念（概念板块成分反向索引，v0.19） ----
+  let bmRevCache = null;
+  function bmReverseIndex() {
+    if (bmRevCache) return bmRevCache;
+    const idx = {};
+    const d = bmData();
+    const boardsArr = ((market.sectors || {}).boards || []);
+    const spSet = {};
+    const order = {};
+    boardsArr.forEach((b, i) => {
+      if (b && b.n) {
+        order[b.n] = i;
+        if (b.sp) spSet[b.n] = true;
+      }
+    });
+    if (d && d.boards) {
+      Object.keys(d.boards).forEach((name) => {
+        const arr = (d.boards[name] && d.boards[name].m) || [];
+        const sp = !!spSet[name];
+        arr.forEach((code) => {
+          const e = idx[code] || (idx[code] = { boards: [], concepts: [] });
+          (sp ? e.boards : e.concepts).push(name);
+        });
+      });
+    }
+    const ord = (n) => (order[n] == null ? 1e9 : order[n]);
+    Object.keys(idx).forEach((code) => {
+      idx[code].boards.sort((a, b) => ord(a) - ord(b));
+      idx[code].concepts.sort((a, b) => ord(a) - ord(b));
+    });
+    bmRevCache = idx;
+    return idx;
+  }
+  function stockMembership(code) {
+    const idx = bmReverseIndex();
+    return idx[String(code)] || { boards: [], concepts: [] };
+  }
+
   function openStockDetail(code, nameHint) {
     code = String(code == null ? "" : code).trim();
     if (!code) return;
@@ -496,6 +626,23 @@
       body += statsHtml + (metaBits.length ? `<div class="sd-meta-line">${metaBits.join("")}</div>` : "");
     }
 
+    // v0.19：所属板块（上市板块 + 风格/指数类板块）与所属概念（多个，点击可跳转板块页展开）
+    const mem = stockMembership(code);
+    const boardCn = ({ main: "主板", chinext: "创业板", star: "科创板", bj: "北交所", etf: "ETF" }[info.board] || info.board || "—")
+      + (info.pool === "etf" && info.etfCategory ? ("（" + (STOCK_DETAIL_ETF[info.etfCategory] || info.etfCategory) + "）") : "");
+    const boardTagBtn = (b) => `<button type="button" class="tag board-link-tag" data-sd-board-jump="${esc(b)}" title="点击到「02 大盘广度 & 板块」查看 ${esc(b)}">${esc(b)}</button>`;
+    const spTags = mem.boards.map(boardTagBtn).join("");
+    const conTags = mem.concepts.map(boardTagBtn).join("");
+    const favOn = favHas(code);
+    body += `<div class="sd-members">
+        <div class="sd-mem-row"><span class="sd-mem-k">上市板块</span><span class="sd-mem-v">
+          <span class="tag ${info.pool === "etf" ? "etf" : info.board === "chinext" ? "chinext" : "main"}">${esc(boardCn || "—")}</span>
+          <button class="btn ghost sd-fav-btn${favOn ? " fav-on" : ""}" type="button" data-fav-toggle="${esc(code)}" data-fav-name="${esc(info.name || "")}">${favOn ? "★ 已加自选（点击移出）" : "☆ 加入自选"}</button>
+        </span></div>
+        <div class="sd-mem-row"><span class="sd-mem-k">所属板块（风格/指数类）</span><span class="sd-mem-v">${spTags || '<span class="muted small">暂无风格/指数类板块匹配</span>'}</span></div>
+        <div class="sd-mem-row"><span class="sd-mem-k">所属概念（${mem.concepts.length} 个）</span><span class="sd-mem-v">${conTags || '<span class="muted small">暂无概念板块匹配（成分来自概念板块映射，未覆盖个股不显示）</span>'}</span></div>
+      </div>`;
+
     const sg = sdSignalStock(code);
     if (sg) {
       body += `<div class="sd-signal-line">
@@ -561,6 +708,14 @@
   function openDetail(code, nameHint) { openStockDetail(code, nameHint); }
 
   $("modal-body").addEventListener("click", (e) => {
+    const bj = e.target.closest("[data-sd-board-jump]");
+    if (bj) {
+      const bname = bj.getAttribute("data-sd-board-jump");
+      closeModal();
+      activateTab("tab-2", true);
+      sectorJumpToBoard(bname);
+      return;
+    }
     const tab3 = e.target.closest("[data-sd-open-tab3]");
     if (tab3) {
       const code = tab3.getAttribute("data-sd-open-tab3");
@@ -633,6 +788,109 @@
     if (e.key !== "Enter" && e.key !== " ") return;
     const card = e.target.closest(".pick-card[data-code]");
     if (card) { e.preventDefault(); openDetail(card.dataset.code); }
+  });
+
+  // ---- Tab01 分栏：今日 / 昨日Top30 / 自选 ----
+  function renderYestTable() {
+    const yt = scoresData.yesterday_top || {};
+    const tb = $("yest-tbody");
+    const note = $("yest-note");
+    const chips = $("yest-chips");
+    if (!tb) return;
+    if (!yt.available) {
+      note.textContent = (yt.reason || "昨日 Top30 数据尚未生成") + "。请重新运行 build-web（或等待下一次刷新流水线）后查看。";
+      chips.innerHTML = "";
+      tb.innerHTML = `<tr><td colspan="8"><div class="notice" style="margin:0">${esc(yt.reason || "昨日 Top30 暂不可用")}</div></td></tr>`;
+      return;
+    }
+    note.textContent = yt.note || "";
+    chips.innerHTML = [
+      `<span class="chip accent">昨日 <b>${esc(yt.prev_date || "—")}</b></span>`,
+      `<span class="chip accent">今日 <b>${esc(yt.latest_date || "—")}</b></span>`,
+      `<span class="chip">口径 <b>主板池 · 现行权重回溯</b></span>`,
+    ].join("");
+    const rows = (yt.rows || []).slice().sort((a, b) => (a.rk || 0) - (b.rk || 0));
+    if (!rows.length) {
+      tb.innerHTML = `<tr><td colspan="8"><div class="notice" style="margin:0">昨日 Top30 列表为空</div></td></tr>`;
+      return;
+    }
+    tb.innerHTML = rows.map((r) => {
+      const rankCls = r.rk <= 10 ? "rank-cell top" : "rank-cell";
+      return `<tr data-code="${esc(r.c)}" data-stock-detail="${esc(r.c)}" data-stock-name="${esc(r.n)}" title="点击查看 ${esc(r.n)} 详情与 K 线">
+        <td class="${rankCls}">${esc(r.rk)}</td>
+        <td class="stock-cell"><span class="nm">${esc(r.n)}</span><span class="cd">${esc(r.c)}</span></td>
+        <td class="num">${fmt(r.sc, 2)}</td>
+        <td class="num hide-sm ${pctClass(r.pc_y)}">${fmtSignedPct(r.pc_y)}</td>
+        <td class="num ${pctClass(r.pc_t)}"><b>${fmtSignedPct(r.pc_t)}</b></td>
+        <td class="num hide-sm">${r.today_sc == null ? "—" : fmt(r.today_sc, 2)}</td>
+        <td class="num hide-sm">${r.today_rk == null ? "—" : "第 " + esc(r.today_rk) + " 名"}</td>
+        <td>${favBtnHtml(r.c, r.n)}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  function renderFavTable() {
+    favLoad();
+    const tb = $("fav-tbody");
+    if (!tb) return;
+    const list = favStore.list || [];
+    if (!list.length) {
+      tb.innerHTML = `<tr><td colspan="8"><div class="notice" style="margin:0">暂无自选。在「今日选股打分」或「昨日Top30」列表中点击任意行的 ☆，或在个股详情弹窗点击「加入自选」，也可在上方输入 6 位代码添加。</div></td></tr>`;
+      return;
+    }
+    const BOARD_CN = { main: "主板", chinext: "创业板", etf: "ETF", star: "科创板", bj: "北交所" };
+    tb.innerHTML = list.map((it) => {
+      const d = favResolve(it.c);
+      const nm = d.n || it.n || it.c;
+      const poolTag = d.pool
+        ? `<span class="tag ${d.pool === "etf" ? "etf" : d.pool === "chinext" ? "chinext" : "main"}">${esc(POOL_LABEL[d.pool] || d.pool)}</span>`
+        : (d.board ? `<span class="tag">${esc(BOARD_CN[d.board] || d.board)}</span>` : `<span class="tag">${d.src === "signals" ? "观察池" : "—"}</span>`);
+      return `<tr data-code="${esc(it.c)}" data-stock-detail="${esc(it.c)}" data-stock-name="${esc(nm)}" title="点击查看 ${esc(nm)} 详情与 K 线">
+        <td class="stock-cell"><span class="nm">${esc(nm)}</span><span class="cd">${esc(it.c)}</span></td>
+        <td class="hide-sm">${poolTag}</td>
+        <td class="num hide-sm">${fmt(d.cl, 2)}</td>
+        <td class="num ${pctClass(d.pc)}">${fmtSignedPct(d.pc)}</td>
+        <td class="num hide-sm">${d.am == null ? "—" : fmt(d.am, 2) + " 亿"}</td>
+        <td class="num hide-sm">${d.sc == null ? "—" : fmt(d.sc, 1)}</td>
+        <td class="num hide-sm">${d.rk == null ? "—" : "第 " + esc(d.rk) + " 名"}</td>
+        <td><button class="btn ghost fav-remove-btn" type="button" data-fav-toggle="${esc(it.c)}" data-fav-name="${esc(nm)}">移出自选</button></td>
+      </tr>`;
+    }).join("");
+  }
+
+  function t1ApplyMode() {
+    document.querySelectorAll("#t1-mode-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.t1Mode === t1State.mode));
+    const vToday = $("t1-view-today");
+    const vYest = $("t1-view-yest");
+    const vFav = $("t1-view-fav");
+    if (vToday) vToday.classList.toggle("hidden", t1State.mode !== "today");
+    if (vYest) vYest.classList.toggle("hidden", t1State.mode !== "yest");
+    if (vFav) vFav.classList.toggle("hidden", t1State.mode !== "fav");
+    if (t1State.mode === "yest") renderYestTable();
+    if (t1State.mode === "fav") renderFavTable();
+    syncFavUI();
+  }
+  $("t1-mode-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-t1-mode]");
+    if (!btn) return;
+    t1State.mode = btn.dataset.t1Mode;
+    t1ApplyMode();
+  });
+  $("fav-add-btn").addEventListener("click", () => {
+    const inp = $("fav-add-input");
+    const code = String(inp ? inp.value : "").trim();
+    if (!/^\d{6}$/.test(code)) {
+      const note = $("fav-chips");
+      if (note) note.innerHTML = '<span class="chip" style="color:var(--danger)">请输入 6 位代码，如 600519</span>';
+      return;
+    }
+    if (!favHas(code)) favToggle(code, favResolve(code).n || code);
+    if (inp) inp.value = "";
+    if (t1State.mode !== "fav") { t1State.mode = "fav"; t1ApplyMode(); }
+    else renderFavTable();
+  });
+  $("fav-add-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("fav-add-btn").click(); }
   });
 
   // ================= Tab 02 大盘广度 & 板块 =================
@@ -1635,6 +1893,13 @@
       overlayRounds.push({ v: curV, cls: "strategy", ann: estS ? estS.ann : null });
       overlayRounds.sort((a, b) => (Number(a.v.round) || 0) - (Number(b.v.round) || 0));
     }
+    // v0.19：找出年化最高的调参轮次，在图例与曲线说明中标注「★ 最高」
+    let bestRoundInfo = null;
+    overlayRounds.forEach((r) => {
+      if (r.ann != null && (bestRoundInfo == null || r.ann > bestRoundInfo.ann)) {
+        bestRoundInfo = { ann: r.ann, round: r.v.round, key: r.v.key, label: r.v.label };
+      }
+    });
     const cards = [
       { label: `${BT_WINDOW_LABEL} · ${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(estS && estS.ann), cls: clsRatio(estS && estS.ann), note: `窗口 ${winStartDate} 起 累计 ${fmtSignedRatioPct(estS && estS.total)} · 年化波动 ${fmtRatioPct(estS && estS.vol)}`, tip: "含义：近3年窗口内的几何年化收益率（窗口首日=100%基准）。口径：窗口末值/首值复利年化（5日采样曲线估算），已扣全部交易成本。解读：与基准同窗年化同看，配合回撤与 Sharpe。" },
       { label: `年化超额（相对沪深300，${BT_WINDOW_LABEL}）`, value: fmtSignedRatioPct(excessAnn), cls: clsRatio(excessAnn), note: `基准同窗年化 ${fmtSignedRatioPct(estB && estB.ann)} · 基准同窗累计 ${fmtSignedRatioPct(estB && estB.total)}`, tip: "含义：策略年化−沪深300同窗年化，主动管理增量。口径：两条净值各自在近3年窗口内几何年化后相减。解读：>0 跑赢大盘。" },
@@ -1652,19 +1917,26 @@
       </div>`).join("");
     $("bt-curve-note").textContent =
       `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔；展示与计算统一采用 ${BT_WINDOW_LABEL}窗口（${winStartDate} ~ ${winEndDate}），窗口首日归一为 100% 基准，每 5 个交易日采样。` +
-      (wh && wh.available ? `当前为 AI 第 ${wh.current_round} 次调参（权重 ${wh.current_key}）。` : "");
+      (wh && wh.available ? `当前为 AI 第 ${wh.current_round} 次调参（权重 ${wh.current_key}）` : "") +
+      (bestRoundInfo ? `；调参对比：第 ${bestRoundInfo.round} 轮（${bestRoundInfo.key}）窗口年化最高 ${fmtSignedRatioPct(bestRoundInfo.ann)}。` : (wh && wh.available ? "。" : ""));
     $("bt-split-label").textContent = st.split_date || "—";
     $("bt-chart").innerHTML = btCurveSvg(item, { pts, overlays });
     const estEl = $("bt-span-est");
     if (estEl) estEl.innerHTML = "";
-    // 调参历史图例（窗口重算年化）
+    // 调参历史图例（窗口重算年化；标注年化最高的轮次）
     const histLegendEl = $("bt-history-legend");
     if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions)) {
-      histLegendEl.innerHTML = overlayRounds.map((r) => {
-        const mm = r.v.metrics || {};
-        const annTxt = r.ann != null ? fmtSignedRatioPct(r.ann) : fmtSignedRatioPct(mm.annualized_return);
-        return `<span><i class="lg-line ${r.cls}"></i>${esc(r.v.label)}（${esc(r.v.key)}） 年化 ${annTxt}</span>`;
-      }).join("");
+      const bestKey = bestRoundInfo ? bestRoundInfo.key : null;
+      histLegendEl.innerHTML =
+        (bestRoundInfo
+          ? `<span class="lg-best-summary">★ 年化最高：第 ${esc(bestRoundInfo.round)} 轮（${esc(bestRoundInfo.key)}）${fmtSignedRatioPct(bestRoundInfo.ann)}</span>`
+          : "") +
+        overlayRounds.map((r) => {
+          const mm = r.v.metrics || {};
+          const annTxt = r.ann != null ? fmtSignedRatioPct(r.ann) : fmtSignedRatioPct(mm.annualized_return);
+          const isBest = r.v.key === bestKey;
+          return `<span class="lg-hist-item${isBest ? " lg-hist-best" : ""}"><i class="lg-line ${r.cls}"></i>${esc(r.v.label)}（${esc(r.v.key)}） 年化 ${annTxt}${isBest ? ' <b class="lg-best-badge">★ 最高</b>' : ""}</span>`;
+        }).join("");
     } else {
       histLegendEl.innerHTML = "";
     }
@@ -4303,6 +4575,9 @@
   renderTopPicks();
   renderScoreTable();
   renderFactorList();
+  favLoad();
+  t1ApplyMode();
+  bmEnsureLoaded();
   renderMarket();
   renderLadder();
   renderConceptDeep();
