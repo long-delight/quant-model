@@ -135,6 +135,9 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     from .monitor import build_monitor_payload
 
     monitor = build_monitor_payload(conn, signals, market, trade_date)
+    from .news import build_news_payload
+
+    news = build_news_payload(conn)
     top_main = [s for s in stocks if s["p"] == "main" and s["el"] == 1][:10]
     top_chinext = [s for s in stocks if s["p"] == "chinext" and s["el"] == 1][:5]
     top_etf = [s for s in stocks if s["p"] == "etf" and s["el"] == 1][:5]
@@ -174,6 +177,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         "signals": signals,
         "paper": paper,
         "monitor": monitor,
+        "news": news,
         "review": {
             "date": trade_date,
             "generated_at": now_str(),
@@ -226,6 +230,7 @@ def write_bundle(payload: dict, board_members: dict | None = None) -> dict:
 
 def build_web(conn: sqlite3.Connection) -> dict:
     payload = build_bundle(conn)
+    from .ai.protocol import write_protocol_assets
     from .board_members import build_board_members_payload
     from .data import providers
 
@@ -235,4 +240,10 @@ def build_web(conn: sqlite3.Connection) -> dict:
     board_members = build_board_members_payload(
         conn, payload["meta"]["trade_date"], board_names, quotes_fetcher=providers.fetch_tencent_quotes
     )
-    return write_bundle(payload, board_members)
+    info = write_bundle(payload, board_members)
+    # AI 协议静态资产（window.QUANT_AI_PROTOCOL + ai_protocol.json），供页面 AI 与外部 AI 读取
+    info.update(write_protocol_assets(WEB_DATA_DIR))
+    news = payload.get("news") or {}
+    info["news_items"] = int(news.get("total") or 0)
+    info["news_dates"] = len(news.get("by_date") or [])
+    return info

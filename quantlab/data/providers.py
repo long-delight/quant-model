@@ -950,3 +950,263 @@ def fetch_tencent_index_daily(
     if not rows_by_date:
         raise ProviderError(f"指数 {symbol} 未返回数据（{start_d} ~ {end_d}）")
     return [(d, rows_by_date[d]) for d in sorted(rows_by_date)]
+
+
+# ---------------------------------------------------------------- 公告 / 新闻（公开源，带发布日）
+THS_NEWS_URL = "https://news.10jqka.com.cn/tapp/news/push/stock/"
+SINA_ROLL_URL = "https://feed.mix.sina.com.cn/api/roll/get"
+CNINFO_ANNOUNCE_URL = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
+SINA_FINANCE_LID = 2517  # 新浪财经滚动新闻（财经/A股为主）
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _clean_text(value: Any, limit: int = 120) -> str:
+    """去 HTML 标签/实体、压缩空白并截断（新闻标题与摘要用）。"""
+    import html as _html
+
+    t = str(value or "")
+    t = _TAG_RE.sub("", t)
+    t = _html.unescape(t)
+    t = _SPACE_RE.sub(" ", t).strip()
+    return t[:limit]
+
+
+def _news_item(
+    *,
+    source_id: str,
+    source: str,
+    title: Any,
+    summary: Any,
+    url: Any,
+    ts: Any,
+    category: str = "新闻",
+    related: Any = None,
+) -> dict | None:
+    t = _clean_text(title, 120)
+    u = str(url or "").strip()
+    if not t or not re.match(r"^https?://", u):
+        return None
+    try:
+        ts_i = int(float(ts))
+    except (TypeError, ValueError):
+        return None
+    if ts_i <= 0:
+        return None
+    return {
+        "source_id": source_id,
+        "source": source,
+        "category": category,
+        "title": t,
+        "summary": _clean_text(summary, 120),
+        "url": u,
+        "ts": ts_i,
+        "related": _clean_text(related, 40) or None,
+    }
+
+
+def parse_ths_news_json(text: str) -> list[dict]:
+    """解析同花顺财经快讯列表（news.10jqka.com.cn/tapp/news/push/stock）。"""
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise ProviderError("同花顺新闻返回非 JSON", kind="parse_empty") from exc
+    if not isinstance(payload, dict) or str(payload.get("code")) not in ("200", "0"):
+        raise ProviderError("同花顺新闻返回结构异常", kind="parse_empty")
+    rows = ((payload.get("data") or {}).get("list")) or []
+    out: list[dict] = []
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        tag = str(it.get("tag") or "")
+        cat = "公告" if "公告" in tag else "新闻"
+        stocks = it.get("stock") or []
+        rel = ""
+        if isinstance(stocks, list) and stocks:
+            first = stocks[0] if isinstance(stocks[0], dict) else {}
+            fname, fcode = (first.get("name") or ""), (first.get("stockCode") or "")
+            rel = f"{fname}({fcode})" if (fname or fcode) else ""
+        item = _news_item(
+            source_id="ths",
+            source="同花顺",
+            title=it.get("title"),
+            summary=it.get("digest") or it.get("short") or "",
+            url=it.get("url"),
+            ts=it.get("ctime") or it.get("rtime"),
+            category=cat,
+            related=rel,
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def parse_sina_roll_json(text: str) -> list[dict]:
+    """解析新浪财经滚动新闻（feed.mix.sina.com.cn pageid=153&lid=2517）。"""
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise ProviderError("新浪财经新闻返回非 JSON", kind="parse_empty") from exc
+    data = ((payload.get("result") or {}).get("data")) if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise ProviderError("新浪财经新闻返回结构异常", kind="parse_empty")
+    out: list[dict] = []
+    for it in data:
+        if not isinstance(it, dict):
+            continue
+        media = _clean_text(it.get("media_name"), 16) or "新浪财经"
+        item = _news_item(
+            source_id="sina",
+            source=f"新浪财经·{media}" if media and media != "新浪财经" else "新浪财经",
+            title=it.get("title") or it.get("stitle"),
+            summary=it.get("intro") or it.get("summary") or "",
+            url=it.get("url") or it.get("wapurl"),
+            ts=it.get("ctime"),
+            category="新闻",
+            related=media,
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def parse_cninfo_json(text: str) -> list[dict]:
+    """解析巨潮资讯公告查询（hisAnnouncement/query）。"""
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise ProviderError("巨潮公告返回非 JSON", kind="parse_empty") from exc
+    if not isinstance(payload, dict):
+        raise ProviderError("巨潮公告返回结构异常", kind="parse_empty")
+    rows = payload.get("announcements")
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list):
+        raise ProviderError("巨潮公告返回结构异常", kind="parse_empty")
+    out: list[dict] = []
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        sec = _clean_text(it.get("secName"), 12)
+        code = str(it.get("secCode") or "").strip()
+        title = _clean_text(it.get("announcementTitle"), 120)
+        adj = str(it.get("adjunctUrl") or "").strip().lstrip("/")
+        url = f"https://static.cninfo.com.cn/{adj}" if adj else ""
+        ts_ms = it.get("announcementTime")
+        try:
+            ts = int(float(ts_ms) / 1000.0) if ts_ms is not None else 0
+        except (TypeError, ValueError):
+            ts = 0
+        item = _news_item(
+            source_id="cninfo",
+            source="巨潮资讯",
+            title=f"{sec}（{code}）{title}" if sec and code and title and not title.startswith(sec) else (title or f"{sec}公告"),
+            summary=f"{sec}（{code}）公告：{title}" if sec else title,
+            url=url,
+            ts=ts,
+            category="公告",
+            related=f"{sec}({code})" if sec else None,
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def fetch_ths_news(limit: int = 40, *, tries: int = 3) -> list[dict]:
+    """同花顺财经新闻（A股/公告/政策快讯，JSON，无需密钥）。"""
+    session = _session()
+    params = {"page": 1, "tag": "", "track": "website", "pagesize": max(1, min(80, int(limit or 40)))}
+
+    def _call():
+        try:
+            resp = session.get(THS_NEWS_URL, params=params, headers={"Referer": "https://news.10jqka.com.cn/"}, timeout=15)
+        except requests.RequestException as exc:
+            raise ProviderError(f"同花顺新闻请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+        if resp.status_code in (403, 429):
+            raise ProviderError(f"同花顺新闻 HTTP {resp.status_code}（限流）", kind="blocked")
+        if resp.status_code != 200:
+            raise ProviderError(f"同花顺新闻 HTTP {resp.status_code}", kind="http")
+        return parse_ths_news_json(resp.text)
+
+    return _retry(_call, tries=tries, base_delay=1.2, jitter=0.3) or []
+
+
+def fetch_sina_finance_news(limit: int = 40, *, tries: int = 3) -> list[dict]:
+    """新浪财经滚动新闻（feed.mix.sina.com.cn，JSON，无需密钥）。"""
+    session = _session()
+    params = {
+        "pageid": 153,
+        "lid": SINA_FINANCE_LID,
+        "k": "",
+        "num": max(1, min(50, int(limit or 40))),
+        "page": 1,
+    }
+
+    def _call():
+        try:
+            resp = session.get(SINA_ROLL_URL, params=params, headers={"Referer": "https://finance.sina.com.cn/"}, timeout=15)
+        except requests.RequestException as exc:
+            raise ProviderError(f"新浪财经新闻请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+        if resp.status_code in (403, 429):
+            raise ProviderError(f"新浪财经新闻 HTTP {resp.status_code}（限流）", kind="blocked")
+        if resp.status_code != 200:
+            raise ProviderError(f"新浪财经新闻 HTTP {resp.status_code}", kind="http")
+        return parse_sina_roll_json(resp.text)
+
+    return _retry(_call, tries=tries, base_delay=1.2, jitter=0.3) or []
+
+
+def fetch_cninfo_announcements(
+    limit: int = 30,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    tries: int = 3,
+) -> list[dict]:
+    """巨潮资讯最新公告（hisAnnouncement/query，POST 表单，无需密钥）。
+
+    date_from/date_to 为北京时间 YYYY-MM-DD（默认昨天~今天）；公告数量巨大，只取最近 limit 条。
+    """
+    session = _session()
+    today = today_bj()
+    d_to = date_to or today.isoformat()
+    d_from = date_from or (today - timedelta(days=1)).isoformat()
+    form = {
+        "pageNum": 1,
+        "pageSize": max(1, min(50, int(limit or 30))),
+        "column": "szse",
+        "tabName": "fulltext",
+        "plate": "",
+        "stock": "",
+        "searchkey": "",
+        "secid": "",
+        "category": "",
+        "trade": "",
+        "seDate": f"{d_from}~{d_to}",
+        "sortName": "",
+        "sortType": "",
+        "isHLtitle": "true",
+    }
+
+    def _call():
+        try:
+            resp = session.post(
+                CNINFO_ANNOUNCE_URL,
+                data=form,
+                headers={
+                    "Referer": "https://www.cninfo.com.cn/",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+                timeout=15,
+            )
+        except requests.RequestException as exc:
+            raise ProviderError(f"巨潮公告请求失败: {type(exc).__name__}: {exc}", kind="network") from exc
+        if resp.status_code in (403, 429):
+            raise ProviderError(f"巨潮公告 HTTP {resp.status_code}（限流）", kind="blocked")
+        if resp.status_code != 200:
+            raise ProviderError(f"巨潮公告 HTTP {resp.status_code}", kind="http")
+        return parse_cninfo_json(resp.text)
+
+    return _retry(_call, tries=tries, base_delay=1.2, jitter=0.3) or []

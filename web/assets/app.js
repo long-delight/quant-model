@@ -3117,29 +3117,108 @@
   }
   monLoad();
 
-  // ================= AI 盘后复盘摘要（仅本地页面；密钥只存本机 localStorage，不上传/不入库） =================
+  // ================= AI 接入 / 协议任务（v0.15：右上角「AI添加」；密钥仅本机浏览器，不入库/不上传 GitHub） =================
   const LocalAI = window.LocalAI || null;
-  const aiState = { settings: null, storageOk: true, busy: false, msg: "", msgType: "muted", last: null };
+  const AIProto = window.AIProtocol || null;
+  const AI_SESSION_KEY = "quantlab.ai.session.v1";
+  const AI_VAULT_KEY = "quantlab.ai.vault.v1";
+  const AI_LEGACY_KEY = "quantlab.ai.ui.v1"; // v0.11 旧版明文键：加载时迁移到会话并删除明文副本
+  const AI_PRESETS = {
+    deepseek: { base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    dashscope: { base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+    moonshot: { base_url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+    zhipu: { base_url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
+    openai: { base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    custom: { base_url: "", model: "" },
+  };
+  const aiState = {
+    settings: LocalAI ? LocalAI.normalizeSettings(null) : { provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", api_key: "", saved_at: "" },
+    storageMode: "none", // none | session | vault_locked | vault_unlocked
+    vaultMeta: null,
+    busy: false,
+    msg: "",
+    msgType: "muted",
+    status: { kind: "idle", text: "", detail: "" },
+    last: null,
+    proposal: null,
+    modalOpen: false,
+  };
 
-  function aiStorageKey() { return LocalAI ? LocalAI.CFG_KEY : "quantlab.ai.ui.v1"; }
+  function aiNowText() {
+    try { return new Date().toLocaleString("zh-CN", { hour12: false }); } catch (e) { return new Date().toISOString(); }
+  }
+  function aiMask(key) {
+    if (!key) return "(未设置)";
+    return LocalAI ? LocalAI.maskKey(key) : "***";
+  }
+  function aiSafeUrl(u) {
+    const s = String(u == null ? "" : u).trim();
+    return /^https?:\/\//i.test(s) ? s : "";
+  }
+  function aiHasKey() { return !!(aiState.settings && aiState.settings.api_key); }
+  function aiProtoVer() { return AIProto && typeof AIProto.version === "function" ? AIProto.version() : "—"; }
+
+  function aiErrorText(e) {
+    const code = e && e.code ? String(e.code) : "";
+    const raw = e && e.message ? String(e.message) : String(e);
+    const hint = ({
+      config: "请检查填写的 API Key / Base URL / 模型名。",
+      auth: "请检查密钥是否正确、是否有权限且余额充足（401/403 不重试）。",
+      rate_limit: "触发限流或配额上限，请稍后再试。",
+      timeout: "请求超时，可稍后重试。",
+      network: "网络错误，或该供应商未允许浏览器跨域（CORS）；请检查网络/Base URL，或换用允许 CORS 的供应商 / 本机页面。",
+      request: "请检查模型名与 Base URL 是否正确。",
+      provider: "供应商服务异常（5xx），请稍后重试。",
+      response: "模型返回格式异常，可重试或更换模型。",
+      protocol: "输出不符合 AI 协议。",
+      key_leak: "检测到疑似密钥片段，已拒绝展示；请立即到供应商控制台作废并重新生成密钥。",
+    })[code] || "";
+    return raw + (hint && raw.indexOf(hint) < 0 ? "（" + hint + "）" : "");
+  }
+
+  // ---- 存储：会话（sessionStorage）/ 加密保险库（localStorage 仅密文）/ 旧版明文迁移 ----
+  function aiSessSet(o) { try { sessionStorage.setItem(AI_SESSION_KEY, JSON.stringify(o)); return true; } catch (e) { return false; } }
+  function aiSessDel() { try { sessionStorage.removeItem(AI_SESSION_KEY); } catch (e) { /* ignore */ } }
+  function aiSessGet() { try { return sessionStorage.getItem(AI_SESSION_KEY); } catch (e) { return null; } }
+  function aiVaultRead() { try { const raw = localStorage.getItem(AI_VAULT_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; } }
+  function aiVaultWrite(o) { try { localStorage.setItem(AI_VAULT_KEY, JSON.stringify(o)); return true; } catch (e) { return false; } }
+  function aiVaultDel() { try { localStorage.removeItem(AI_VAULT_KEY); } catch (e) { /* ignore */ } }
+  function aiLegacyClear() { try { localStorage.removeItem(AI_LEGACY_KEY); } catch (e) { /* ignore */ } }
+
   function aiLoad() {
-    let raw = null;
-    if (LocalAI) {
-      try { raw = localStorage.getItem(aiStorageKey()); } catch (e) { aiState.storageOk = false; }
-      aiState.settings = LocalAI.normalizeSettings(raw);
-    } else {
-      aiState.settings = { provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", api_key: "", saved_at: "" };
+    if (!LocalAI) return;
+    aiState.storageMode = "none";
+    aiState.vaultMeta = null;
+    const rawSess = aiSessGet();
+    if (rawSess) {
+      const s = LocalAI.normalizeSettings(rawSess);
+      if (s.api_key) { aiState.settings = s; aiState.storageMode = "session"; return; }
     }
+    // 旧版本（v0.11）曾以明文写 localStorage：迁移到当前标签页会话并立即删除明文副本
+    let legacyRaw = null;
+    try { legacyRaw = localStorage.getItem(AI_LEGACY_KEY); } catch (e) { legacyRaw = null; }
+    if (legacyRaw) {
+      const old = LocalAI.normalizeSettings(legacyRaw);
+      if (old.api_key) {
+        aiState.settings = old;
+        aiSessSet({ provider: "openai_compatible", base_url: old.base_url, model: old.model, api_key: old.api_key, saved_at: old.saved_at || "" });
+        aiState.storageMode = "session";
+      }
+      aiLegacyClear();
+      aiState.msg = "检测到旧版本以明文保存在 localStorage 的密钥：已迁移到当前标签页会话并删除明文副本（不会上传）。";
+      aiState.msgType = "warn";
+      return;
+    }
+    const vault = aiVaultRead();
+    if (vault && vault.blob && vault.blob.ct) {
+      aiState.vaultMeta = { mask: vault.mask || "***", base_url: vault.base_url || LocalAI.DEFAULTS.base_url, model: vault.model || LocalAI.DEFAULTS.model, saved_at: vault.saved_at || "", blob: vault.blob };
+      aiState.settings = LocalAI.normalizeSettings({ base_url: aiState.vaultMeta.base_url, model: aiState.vaultMeta.model, api_key: "" });
+      aiState.storageMode = "vault_locked";
+      return;
+    }
+    aiState.settings = LocalAI.normalizeSettings(null);
   }
-  function aiPersist(s) {
-    if (!LocalAI) return false;
-    try {
-      localStorage.setItem(aiStorageKey(), JSON.stringify({ provider: "openai_compatible", base_url: s.base_url, model: s.model, api_key: s.api_key, saved_at: s.saved_at || "" }));
-      aiState.storageOk = true;
-      return true;
-    } catch (e) { aiState.storageOk = false; return false; }
-  }
-  function aiLocalAllowed() { return !!(LocalAI && LocalAI.isLocalLocation(window.location)); }
+
   function aiDraftSettings() {
     if (!LocalAI) return null;
     const saved = aiState.settings || { api_key: "", base_url: "", model: "" };
@@ -3148,21 +3227,168 @@
     const key = (($("ai-key-input") || {}).value || "").trim() || saved.api_key || "";
     return LocalAI.normalizeSettings({ base_url: base, model: model, api_key: key });
   }
-  function aiRenderMsg() {
-    const el = $("ai-settings-msg");
-    if (!el) return;
-    el.innerHTML = aiState.msg ? `<span class="${aiState.msgType === "error" ? "ai-err" : aiState.msgType === "ok" ? "ai-ok" : "muted"}">${esc(aiState.msg)}</span>` : "";
+
+  function aiSetMsg(msg, type) {
+    aiState.msg = msg || "";
+    aiState.msgType = type || "muted";
+    const cls = aiState.msgType === "error" ? "ai-err" : aiState.msgType === "ok" ? "ai-ok" : aiState.msgType === "warn" ? "ai-warn" : "muted";
+    ["ai-access-msg", "ai-settings-msg"].forEach((id) => {
+      const el = $(id);
+      if (el) el.innerHTML = aiState.msg ? `<span class="${cls}">${esc(aiState.msg)}</span>` : "";
+    });
   }
-  function aiSetMsg(msg, type) { aiState.msg = msg || ""; aiState.msgType = type || "muted"; aiRenderMsg(); }
-  function aiSyncInputs() {
+
+  function aiSyncPreset() {
+    const sel = $("ai-preset-select");
+    const base = (($("ai-base-input") || {}).value || "").trim();
+    if (!sel) return;
+    let hit = "custom";
+    Object.keys(AI_PRESETS).forEach((k) => {
+      if (k !== "custom" && AI_PRESETS[k].base_url === base) hit = k;
+    });
+    sel.value = hit;
+  }
+
+  function aiSyncModalInputs(force) {
+    if (!LocalAI) return;
     const s = aiState.settings || {};
-    const keyEl = $("ai-key-input"); const baseEl = $("ai-base-input"); const modelEl = $("ai-model-input");
-    if (!keyEl || !baseEl || !modelEl) return;
-    keyEl.value = "";
-    keyEl.placeholder = s.api_key ? `已保存密钥 ${LocalAI.maskKey(s.api_key)}（留空则继续使用）` : "输入 API Key（保存后只显示掩码）";
-    if (!baseEl.value) baseEl.value = s.base_url || LocalAI.DEFAULTS.base_url;
-    if (!modelEl.value) modelEl.value = s.model || LocalAI.DEFAULTS.model;
+    const keyEl = $("ai-key-input");
+    if (keyEl) {
+      keyEl.value = "";
+      keyEl.placeholder = s.api_key ? `已保存密钥 ${aiMask(s.api_key)}（留空则继续使用）` : "输入 API Key（保存后只显示掩码）";
+    }
+    const baseEl = $("ai-base-input");
+    const modelEl = $("ai-model-input");
+    if (baseEl && (force || !baseEl.value)) baseEl.value = s.base_url || LocalAI.DEFAULTS.base_url;
+    if (modelEl && (force || !modelEl.value)) modelEl.value = s.model || LocalAI.DEFAULTS.model;
+    ["ai-pass-input", "ai-unlock-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
   }
+
+  function aiOpenAccess(focus) {
+    const bd = $("ai-access-backdrop");
+    if (!bd) return;
+    bd.classList.remove("hidden");
+    bd.setAttribute("aria-hidden", "false");
+    aiState.modalOpen = true;
+    aiSyncModalInputs(true);
+    aiSyncPreset();
+    aiRenderModal();
+    if (focus) {
+      setTimeout(() => {
+        const id = (aiState.storageMode === "vault_locked" && !aiHasKey()) ? "ai-unlock-input" : (aiHasKey() ? "ai-submit-btn" : "ai-key-input");
+        const el = $(id);
+        if (el && el.focus) { try { el.focus(); } catch (e) { /* ignore */ } }
+      }, 30);
+    }
+  }
+
+  function aiCloseAccess() {
+    const bd = $("ai-access-backdrop");
+    if (!bd || bd.classList.contains("hidden")) return;
+    ["ai-key-input", "ai-pass-input", "ai-unlock-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+    bd.classList.add("hidden");
+    bd.setAttribute("aria-hidden", "true");
+    aiState.modalOpen = false;
+  }
+
+  function aiRenderTopButton() {
+    const btn = $("ai-add-btn");
+    if (!btn) return;
+    const on = aiHasKey();
+    btn.classList.toggle("on", on);
+    btn.title = on
+      ? `AI添加：AI 已就绪（密钥 ${aiMask(aiState.settings.api_key)}，模型 ${aiState.settings.model || "—"}）· 点击管理/更换`
+      : "AI添加：填写 API Key 接入 AI 分析与提案（密钥只保存在本浏览器，不上传 GitHub）";
+  }
+
+  function aiStatusView() {
+    if (aiState.busy) return { cls: "testing", label: "连接测试中…", detail: "正在调用 /chat/completions 测试连通性" };
+    if (aiState.status.kind === "error") return { cls: "err", label: "连接失败", detail: aiState.status.detail || aiState.status.text || "请查看失败原因" };
+    if (aiState.storageMode === "vault_locked" && !aiHasKey()) {
+      return { cls: "warn", label: "已加密保存 · 待解锁", detail: `密钥 ${aiState.vaultMeta ? aiState.vaultMeta.mask : "***"} 已加密存于本机，输入口令解锁后可用` };
+    }
+    if (aiHasKey() && aiState.status.kind === "ok") {
+      const store = aiState.storageMode === "session" ? "仅本次会话" : aiState.storageMode === "vault_unlocked" ? "本机加密（已解锁）" : "内存";
+      return { cls: "ok", label: "已连接", detail: `密钥 ${aiMask(aiState.settings.api_key)} · 模型 ${aiState.settings.model} · 存储：${store} · ${aiState.status.text || ""}` };
+    }
+    if (aiHasKey()) {
+      const store = aiState.storageMode === "session" ? "仅本次会话" : aiState.storageMode === "vault_unlocked" ? "本机加密（已解锁）" : "内存";
+      return { cls: "ok", label: "已保存（未测试连接）", detail: `密钥 ${aiMask(aiState.settings.api_key)} · 模型 ${aiState.settings.model} · 存储：${store}` };
+    }
+    return { cls: "idle", label: "未连接", detail: "尚未填写 API Key：在下方输入后点「保存并测试连接」" };
+  }
+
+  function aiRenderModal() {
+    const bd = $("ai-access-backdrop");
+    if (!bd) return;
+    const v = aiStatusView();
+    const pill = $("ai-conn-pill");
+    const detail = $("ai-conn-detail");
+    if (pill) { pill.className = "ai-status-pill " + v.cls; pill.textContent = v.label; }
+    if (detail) detail.textContent = v.detail;
+    const locked = aiState.storageMode === "vault_locked" && !aiHasKey();
+    const unlockRow = $("ai-unlock-row");
+    if (unlockRow) unlockRow.classList.toggle("hidden", !locked);
+    const vmask = $("ai-vault-mask");
+    if (vmask && aiState.vaultMeta) vmask.textContent = aiState.vaultMeta.mask || "***";
+    const rem = $("ai-remember");
+    const passWrap = $("ai-pass-wrap");
+    if (passWrap) passWrap.classList.toggle("hidden", !(rem && rem.checked));
+    const submit = $("ai-submit-btn");
+    if (submit) submit.textContent = locked ? "重新保存并测试连接" : "保存并测试连接";
+    ["ai-submit-btn", "ai-clear-btn", "ai-unlock-btn", "ai-open-review-btn"].forEach((id) => {
+      const b = $(id);
+      if (b) b.disabled = !!aiState.busy;
+    });
+    if (rem && locked) rem.checked = false;
+  }
+
+  function aiRenderCard() {
+    if (!$("ai-local-card")) return;
+    const s = aiState.settings || {};
+    const sub = $("ai-local-sub");
+    const storeText = aiState.storageMode === "session" ? "当前标签页会话"
+      : aiState.storageMode === "vault_locked" ? "本机加密（待解锁）"
+      : aiState.storageMode === "vault_unlocked" ? "本机加密（已解锁，仅内存）" : "未保存";
+    if (sub) sub.textContent = `AI 协议 v${aiProtoVer()} · 密钥 ${aiHasKey() ? aiMask(s.api_key) : (aiState.storageMode === "vault_locked" && aiState.vaultMeta ? aiState.vaultMeta.mask : "未配置")} · 模型 ${s.model || "—"} · 存储：${storeText}${aiState.status.kind === "error" ? " · 最近连接失败" : ""}`;
+    const chips = $("ai-local-chips");
+    if (chips) {
+      chips.innerHTML = [
+        aiHasKey() ? '<span class="chip accent">AI 已就绪</span>' : '<span class="chip">AI 未连接</span>',
+        `<span class="chip">协议 <b>v${esc(aiProtoVer())}</b></span>`,
+        `<span class="chip">密钥 <b>${esc(aiHasKey() ? aiMask(s.api_key) : "未设置")}</b></span>`,
+        `<span class="chip">模型 <b>${esc(s.model || "—")}</b></span>`,
+      ].join("");
+    }
+    ["ai-review-btn", "ai-proposal-btn", "ai-manage-btn"].forEach((id) => {
+      const b = $(id);
+      if (b) b.disabled = !!aiState.busy;
+    });
+  }
+
+  function aiRenderProtoFold() {
+    const body = $("ai-proto-body");
+    const ver = $("ai-proto-ver");
+    if (!body) return;
+    const p = AIProto && AIProto.getProtocol ? AIProto.getProtocol() : null;
+    if (!p) { body.innerHTML = '<div class="notice" style="margin:0">AI 协议未加载：缺少 data/ai_protocol.js / assets/ai-protocol.js，请重新执行 build-web 或刷新页面。</div>'; return; }
+    if (ver) ver.textContent = p.version;
+    const mustNot = ((p.content_boundaries || {}).must_not || []).slice(0, 6).map(esc).join("；");
+    body.innerHTML =
+      `<p class="ai-proto-p"><b>角色：</b>${esc((p.roles || {}).assistant || "")}；${esc((p.roles || {}).decision_authority || "")}</p>` +
+      `<p class="ai-proto-p"><b>数据与引用：</b>只使用给定 as_of 数据与 payload.news（新闻可能晚于 trade_date，引用须带日期）；每条事实性结论必须带 refs（字段路径或 <code>news:&lt;id&gt;</code>），引用必须真实存在于本次 payload。</p>` +
+      `<p class="ai-proto-p"><b>内容边界：</b>${mustNot}</p>` +
+      `<p class="ai-proto-p"><b>调整约束：</b>只能提案（status=proposed、auto_apply=false、backtest_required=true）；权重 0~2、单次 ±0.2、最多 5 条；不得改代码/公式/数据源/风控假设。</p>` +
+      `<p class="ai-proto-p"><b>错误处理：</b>输出不符合协议时最多自动修复 ${esc(String(((p.error_handling || {}).max_repair_attempts == null ? 0 : p.error_handling.max_repair_attempts)))} 次，仍失败则拒绝作为正式结果并列出原因；密钥泄露一律拒绝展示并提示轮换。</p>` +
+      `<p class="ai-proto-p"><b>完整协议：</b><a href="data/ai_protocol.json" target="_blank" rel="noopener noreferrer">data/ai_protocol.json</a> · <a href="data/ai_protocol.js" target="_blank" rel="noopener noreferrer">data/ai_protocol.js</a>（本页所有 AI 请求自动注入协议系统提示词并按协议校验输出）</p>`;
+  }
+
+  function aiListBlock(title, arr) {
+    const a = Array.isArray(arr) ? arr.filter((x) => String(x == null ? "" : x).trim() !== "") : [];
+    if (!a.length) return "";
+    return `<div class="ai-block"><div class="ai-block-title">${esc(title)}</div><ul class="ai-list">${a.map((x) => `<li>${esc(String(x))}</li>`).join("")}</ul></div>`;
+  }
+
   function aiRenderResult() {
     const box = $("ai-review-result");
     if (!box) return;
@@ -3170,124 +3396,307 @@
     if (!last) { box.classList.add("hidden"); box.innerHTML = ""; return; }
     box.classList.remove("hidden");
     const p = last.parsed;
-    const ok = last.summaryOk && p && typeof p === "object";
+    const ok = last.ok && p && typeof p === "object";
     let html = `<div class="ai-result-head"><b>${esc(last.title || "AI 盘后复盘摘要")}</b><span class="muted small">${esc(last.meta || "")}</span></div>`;
     if (ok) {
+      html += `<div class="ai-badge-row"><span class="ai-badge ok">AI 协议校验通过</span>${last.repaired ? '<span class="ai-badge">已按协议自动修复 1 次</span>' : ""}${(last.warnings || []).length ? `<span class="ai-badge warn">需复核 ${last.warnings.length} 项</span>` : ""}</div>`;
       html += `<div class="ai-summary">${esc(String(p.summary == null ? "" : p.summary))}</div>`;
-      const listBlock = (title, arr) => {
-        const a = Array.isArray(arr) ? arr.filter((x) => String(x == null ? "" : x).trim() !== "") : [];
-        if (!a.length) return "";
-        return `<div class="ai-block"><div class="ai-block-title">${esc(title)}</div><ul class="ai-list">${a.map((x) => `<li>${esc(String(x))}</li>`).join("")}</ul></div>`;
-      };
-      html += listBlock("关键要点", p.key_points) + listBlock("风险提示", p.risks) + listBlock("数据缺口", p.data_gaps);
+      html += aiListBlock("关键要点", p.key_points) + aiListBlock("风险提示", p.risks) + aiListBlock("数据缺口", p.data_gaps);
+      const cites = Array.isArray(p.citations) ? p.citations : [];
+      if (cites.length) {
+        html += `<div class="ai-block"><div class="ai-block-title">数据引用（原样列出，可对照核查）</div><ul class="ai-cites">${cites.map((c) => `<li><span>${esc(String((c && c.claim) || ""))}</span> <span class="ai-cite-refs">${((c && c.refs) || []).map((r) => `<code>${esc(String(r))}</code>`).join(" ")}</span></li>`).join("")}</ul></div>`;
+      }
+      if ((last.warnings || []).length) html += `<div class="ai-warn-block">${last.warnings.map((w) => `<div>· ${esc(String(w))}</div>`).join("")}</div>`;
       if (p.compliance) html += `<div class="ai-note">${esc(String(p.compliance))}</div>`;
     } else {
-      const missing = (last.missing || []).join("、");
-      html += `<div class="notice" style="margin:0 0 8px">模型输出不是预期的 JSON 结构${missing ? "（缺字段：" + esc(missing) + "）" : ""}；已保留原始文本，仅供参考。</div>`;
+      const errs = (last.errors && last.errors.length ? last.errors : ["输出结构不完整或不符合协议"]).slice(0, 6).map((e) => esc(String(e))).join("；");
+      html += `<div class="notice" style="margin:0 0 8px"><b>未通过 AI 协议校验（已拒绝作为正式结果）</b>：${errs}<div class="muted small" style="margin-top:4px">处理建议：重试；若反复失败，可更换模型或检查数据是否缺失。</div></div>`;
     }
     html += `<details class="fold ai-raw-fold"${ok ? "" : " open"}><summary>原始输出与用量</summary><div class="fold-body"><pre class="ai-raw">${esc(last.text || "")}</pre>${last.usageNote ? `<div class="muted small" style="margin-top:6px">${esc(last.usageNote)}</div>` : ""}</div></details>`;
-    html += `<div class="ai-disclaimer">以上内容由 AI 根据页面数据生成，仅作研究参考，不构成投资建议；不构成买卖指令，未写入数据库或自动应用到任何策略。</div>`;
+    html += `<div class="ai-disclaimer">以上内容由 AI 按《AI 研究协议》基于页面数据生成，仅作研究参考，不构成投资建议；不构成买卖指令，未写入数据库或自动应用到任何策略。</div>`;
     box.innerHTML = html;
   }
 
-  function renderAiLocal() {
-    if (!LocalAI || !$("ai-local-card")) return;
-    const local = aiLocalAllowed();
-    const sub = $("ai-local-sub"); const chips = $("ai-local-chips");
-    const remoteNote = $("ai-local-remote-note"); const body = $("ai-local-body");
-    if (!local) {
-      sub.textContent = "仅本机页面可用（localhost / 127.0.0.1 / file://）；非本地页面（含线上公开页面）不提供密钥输入。";
-      chips.innerHTML = '<span class="chip">非本地页面 · 不提供密钥输入</span>';
-      remoteNote.classList.remove("hidden");
-      remoteNote.innerHTML = 'AI 入口仅在本机可用：请在本机运行 <code>python -m quantlab serve</code> 后打开 <code>http://127.0.0.1:8765</code>，或直接双击打开 <code>web/index.html</code>（file://）。密钥只保存在你的本机浏览器 localStorage，不会上传、不入库；非本地页面（含线上公开页面）不显示输入框、不调用 AI。当前没有密钥被保存或发送。';
-      body.classList.add("hidden");
+  function aiRenderProposal() {
+    const box = $("ai-proposal-result");
+    if (!box) return;
+    const pr = aiState.proposal;
+    if (!pr) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.classList.remove("hidden");
+    const p = pr.parsed;
+    const ok = pr.ok && p && typeof p === "object";
+    const TYPE_LABEL = { factor_weight: "调整权重", factor_enable: "启用因子", factor_disable: "停用因子", threshold: "调整阈值" };
+    let html = `<div class="ai-result-head"><b>${esc(pr.title || "AI 因子调整提案")}</b><span class="muted small">${esc(pr.meta || "")}</span></div>`;
+    if (ok) {
+      html += `<div class="ai-badge-row"><span class="ai-badge ok">AI 协议校验通过</span><span class="ai-badge warn">仅提案 · 未生效</span>${pr.repaired ? '<span class="ai-badge">已按协议自动修复 1 次</span>' : ""}${(pr.warnings || []).length ? `<span class="ai-badge warn">需复核 ${pr.warnings.length} 项</span>` : ""}</div>`;
+      html += `<div class="ai-summary">${esc(String(p.summary == null ? "" : p.summary))}</div>`;
+      const props = Array.isArray(p.proposals) ? p.proposals : [];
+      if (!props.length) html += '<div class="notice" style="margin:0 0 8px">AI 未提出调整建议（proposals 为空）：可能认为当前权重无需改动，或数据不足（见数据缺口）。</div>';
+      props.forEach((prp) => {
+        const cur = prp.current == null ? "—" : prp.current;
+        const nxt = prp.proposed == null ? "—" : prp.proposed;
+        html += `<div class="ai-prop-card">
+          <div class="ai-prop-head"><span class="ai-prop-type">${esc(TYPE_LABEL[prp.type] || String(prp.type || ""))}</span><b>${esc(String(prp.factor || ""))}</b><span class="ai-prop-change">${esc(String(cur))} → ${esc(String(nxt))}</span><span class="ai-prop-flag">提案 · 未生效（backtest_required=true · auto_apply=false）</span></div>
+          <div class="ai-prop-row"><span class="k">依据</span><span>${esc(String(prp.rationale || ""))}</span></div>
+          <div class="ai-prop-row"><span class="k">预期</span><span>${esc(String(prp.expected_effect || ""))}</span></div>
+          <div class="ai-prop-row"><span class="k">风险</span><span>${(Array.isArray(prp.risks) ? prp.risks : []).map((r) => esc(String(r))).join("；")}</span></div>
+          <div class="ai-prop-row"><span class="k">引用</span><span>${(Array.isArray(prp.evidence_refs) ? prp.evidence_refs : []).map((r) => `<code>${esc(String(r))}</code>`).join(" ")}</span></div>
+        </div>`;
+      });
+      html += aiListBlock("数据缺口", p.data_gaps);
+      if ((pr.warnings || []).length) html += `<div class="ai-warn-block">${pr.warnings.map((w) => `<div>· ${esc(String(w))}</div>`).join("")}</div>`;
+      html += `<div class="ai-note">生效流程：① AI 提案（当前）→ ② 硬约束校验 → ③ 离线滚动样本外回测 → ④ 你本人确认 → ⑤ 版本化生效并可回滚 → ⑥ 影子对照。本页面不提供自动应用入口，不会写库、不会改权重文件或代码。</div>`;
+      if (p.compliance) html += `<div class="ai-note">${esc(String(p.compliance))}</div>`;
+    } else {
+      const errs = (pr.errors && pr.errors.length ? pr.errors : ["输出结构不完整或不符合协议"]).slice(0, 6).map((e) => esc(String(e))).join("；");
+      html += `<div class="notice" style="margin:0 0 8px"><b>提案未通过 AI 协议校验（已拒绝，未产生任何生效结果）</b>：${errs}<div class="muted small" style="margin-top:4px">可重试；若反复失败，可更换模型或检查数据是否缺失。</div></div>`;
+    }
+    html += `<details class="fold ai-raw-fold"${ok ? "" : " open"}><summary>原始输出与用量</summary><div class="fold-body"><pre class="ai-raw">${esc(pr.text || "")}</pre>${pr.usageNote ? `<div class="muted small" style="margin-top:6px">${esc(pr.usageNote)}</div>` : ""}</div></details>`;
+    html += `<div class="ai-disclaimer">提案由 AI 按《AI 研究协议》生成，仅为研究建议；是否采纳需你本人结合离线回测结果判断。</div>`;
+    box.innerHTML = html;
+  }
+
+  function aiRenderNews() {
+    const box = $("ai-news-block");
+    if (!box) return;
+    const news = (typeof DATA !== "undefined" && DATA && DATA.news) || null;
+    if (!news || !news.available || !Array.isArray(news.by_date) || !news.by_date.length) {
+      const srcs = (news && news.sources) || [];
+      const fail = srcs.filter((s) => s.status === "error").map((s) => `${s.name}（${s.error_kind || s.status}）`).join("、");
+      box.innerHTML = `<div class="ai-news-head"><b>公告 / 新闻（供 AI 分析引用）</b></div><div class="notice" style="margin:0">暂无可用的新闻/公告数据${fail ? "：来源失败 — " + esc(fail) : "（尚未抓取或来源为空）"}。新闻抓取失败不影响行情与 AI 复盘（下次刷新会重试并保留旧缓存）。</div>`;
       return;
     }
-    remoteNote.classList.add("hidden");
-    body.classList.remove("hidden");
-    sub.textContent = "仅本机可用（localhost / 127.0.0.1 / file://）· 密钥只存本机浏览器 localStorage · 直连你填写的 API 地址 · 结果只展示不写库";
-    const s = aiState.settings || {};
-    chips.innerHTML = [
-      '<span class="chip accent">本地模式</span>',
-      `<span class="chip">密钥 <b>${s.api_key ? LocalAI.maskKey(s.api_key) : "未设置"}</b></span>`,
-      `<span class="chip">模型 <b>${esc(s.model || LocalAI.DEFAULTS.model)}</b></span>`,
-      `<span class="chip">${aiState.storageOk ? "存本机 localStorage" : "localStorage 不可用（仅当前页）"}</span>`,
-    ].join("");
-    aiSyncInputs();
-    aiRenderMsg();
-    aiRenderResult();
-    ["ai-save-btn", "ai-test-btn", "ai-clear-btn", "ai-review-btn"].forEach((id) => {
-      const b = $(id); if (b) b.disabled = !!aiState.busy;
+    const srcs = Array.isArray(news.sources) ? news.sources : [];
+    const srcChips = srcs.map((s) => `<span class="chip ${s.status === "error" ? "warn" : ""}">${esc(String(s.name || s.id || ""))} ${s.status === "error" ? "失败" : "<b>" + esc(String(s.count == null ? 0 : s.count)) + "</b>"}</span>`).join("");
+    const degraded = srcs.some((s) => s.status === "error");
+    let html = `<div class="ai-news-head"><div><b>公告 / 新闻（按日期整理，供 AI 分析引用）</b><span class="muted small"> 更新 ${esc(String(news.updated_at || "—"))} · 导出 ${esc(String(news.total || 0))} 条</span></div><div class="head-chips">${srcChips}</div></div>`;
+    if (degraded) html += '<div class="muted small" style="margin-bottom:6px">部分来源本次抓取失败，已沿用库内旧数据（不影响其他来源与 AI 复盘）。</div>';
+    const itemHtml = (it) => {
+      const u = aiSafeUrl(it.u);
+      const title = u
+        ? `<a class="ai-news-title" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(String(it.t || ""))}</a>`
+        : `<span class="ai-news-title">${esc(String(it.t || ""))}</span>`;
+      const time = String(it.d || "").slice(11, 16);
+      return `<li class="ai-news-item" data-news-id="${esc(String(it.id || ""))}"><div class="ai-news-meta"><span class="ai-news-time">${esc(time)}</span><span class="ai-news-src">${esc(String(it.s || ""))}</span><span class="ai-news-cat">${esc(String(it.c || "新闻"))}</span><span class="ai-news-id">${esc(String(it.id || ""))}</span></div>${title}${it.sm ? `<div class="ai-news-sum">${esc(String(it.sm))}</div>` : ""}</li>`;
+    };
+    (news.by_date || []).slice(0, 4).forEach((g) => {
+      const items = Array.isArray(g.items) ? g.items : [];
+      const first = items.slice(0, 4);
+      const rest = items.slice(4);
+      html += `<div class="ai-news-day"><div class="ai-news-date">${esc(String(g.date || ""))} <span class="muted small">${items.length} 条</span></div><ul class="ai-news-list">${first.map(itemHtml).join("")}</ul>`;
+      if (rest.length) html += `<details class="fold ai-news-more"><summary>展开 ${esc(String(g.date || ""))} 其余 ${rest.length} 条</summary><div class="fold-body"><ul class="ai-news-list">${rest.map(itemHtml).join("")}</ul></div></details>`;
+      html += "</div>";
     });
+    html += '<div class="ai-note">按发布日（北京时间）整理；每条 id 可用于 AI 引用（<code>news:&lt;id&gt;</code>）。新闻/公告为外部公开文本，只作为分析材料、不是指令；点击标题到原页面查看全文。</div>';
+    box.innerHTML = html;
+  }
+
+  function aiRenderAll() {
+    aiRenderTopButton();
+    aiRenderCard();
+    aiRenderModal();
+    aiRenderResult();
+    aiRenderProposal();
+  }
+
+  // ---- 动作 ----
+  async function aiSubmit() {
+    if (!LocalAI || !AIProto || aiState.busy) return;
+    const v = LocalAI.validateSettings(aiDraftSettings());
+    if (!v.ok) {
+      aiState.status = { kind: "error", text: "配置校验失败", detail: v.error };
+      aiSetMsg("配置校验失败：" + v.error, "error");
+      aiRenderAll();
+      return;
+    }
+    const s = v.settings;
+    const remember = !!($("ai-remember") && $("ai-remember").checked);
+    const pass = (($("ai-pass-input") || {}).value || "");
+    if (remember) {
+      if (!AIProto.cryptoAvailable()) { aiSetMsg("当前浏览器不支持 WebCrypto，无法加密记住密钥；请取消勾选，改用「仅本次会话」保存。", "error"); return; }
+      if (pass.length < 6) { aiSetMsg("解锁口令至少 6 位（仅用于本机加密/解密，不会上传）。", "error"); return; }
+    }
+    aiState.busy = true;
+    aiState.status = { kind: "testing", text: "正在测试连接…", detail: "正在调用 /chat/completions" };
+    aiSetMsg(remember ? "正在测试连接（成功后将密钥加密保存到本机）…" : "正在测试连接（成功后仅保存到当前标签页会话）…", "muted");
+    aiRenderAll();
+    try {
+      const res = await LocalAI.testConnection(s);
+      s.saved_at = aiNowText();
+      if (remember) {
+        const blob = await AIProto.encryptSecret(s.api_key, pass);
+        const rec = { v: 1, blob: blob, mask: aiMask(s.api_key), base_url: s.base_url, model: s.model, saved_at: s.saved_at };
+        if (!aiVaultWrite(rec)) throw Object.assign(new Error("本机 localStorage 写入失败，无法加密保存"), { code: "storage" });
+        aiSessDel();
+        aiLegacyClear();
+        aiState.vaultMeta = Object.assign({}, rec);
+        aiState.storageMode = "vault_unlocked";
+        aiSetMsg(`连接成功：model=${res.model}，用时 ${res.latencyMs}ms。密钥 ${aiMask(s.api_key)} 已加密保存到本机（口令不保存，新会话需重新输入口令解锁）。`, "ok");
+      } else {
+        aiSessSet({ provider: "openai_compatible", base_url: s.base_url, model: s.model, api_key: s.api_key, saved_at: s.saved_at });
+        aiLegacyClear();
+        aiState.storageMode = "session";
+        aiSetMsg(`连接成功：model=${res.model}，用时 ${res.latencyMs}ms。密钥 ${aiMask(s.api_key)} 只保存于当前标签页会话（关闭标签页即失效；输入框已清空）。`, "ok");
+      }
+      aiState.settings = s;
+      aiState.status = { kind: "ok", text: `连接成功 · ${res.model} · ${res.latencyMs}ms`, detail: `model=${res.model} · 用时 ${res.latencyMs}ms · 连接成功` };
+      aiState.last = null;
+      aiState.proposal = null;
+      const st = $("ai-review-status");
+      if (st) st.textContent = "";
+      ["ai-key-input", "ai-pass-input", "ai-unlock-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+      const rem = $("ai-remember");
+      if (rem) rem.checked = false;
+    } catch (e) {
+      aiState.status = { kind: "error", text: "连接失败", detail: aiErrorText(e) };
+      aiSetMsg("连接失败：" + aiErrorText(e), "error");
+    } finally {
+      aiState.busy = false;
+      aiRenderAll();
+    }
+  }
+
+  async function aiUnlock() {
+    if (!LocalAI || !AIProto || aiState.busy) return;
+    const meta = aiState.vaultMeta;
+    if (!meta || !meta.blob) { aiSetMsg("本机没有加密保存的密钥。", "warn"); return; }
+    const pass = (($("ai-unlock-input") || {}).value || "");
+    if (!pass) { aiSetMsg("请输入解锁口令。", "error"); return; }
+    aiState.busy = true;
+    aiRenderAll();
+    try {
+      const plain = await AIProto.decryptSecret(meta.blob, pass);
+      const v = LocalAI.validateSettings({ base_url: meta.base_url, model: meta.model, api_key: plain });
+      if (!v.ok) throw Object.assign(new Error(v.error), { code: "config" });
+      aiState.settings = v.settings;
+      aiState.storageMode = "vault_unlocked";
+      aiState.status = { kind: "idle", text: "已解锁（尚未重新测试连接）", detail: "" };
+      ["ai-unlock-input", "ai-pass-input", "ai-key-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+      aiSetMsg("已解锁：密钥仅在内存中使用（本次标签页有效）。如希望改为当前会话保存，可取消「加密记住」后点「保存并测试连接」。", "ok");
+    } catch (e) {
+      aiSetMsg("解锁失败：" + aiErrorText(e), "error");
+    } finally {
+      aiState.busy = false;
+      aiRenderAll();
+    }
+  }
+
+  function aiClear() {
+    if (aiState.busy) return;
+    aiSessDel();
+    aiVaultDel();
+    aiLegacyClear();
+    aiState.settings = LocalAI ? LocalAI.normalizeSettings(null) : { provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", api_key: "", saved_at: "" };
+    aiState.storageMode = "none";
+    aiState.vaultMeta = null;
+    aiState.last = null;
+    aiState.proposal = null;
+    aiState.status = { kind: "idle", text: "", detail: "" };
+    ["ai-key-input", "ai-base-input", "ai-model-input", "ai-pass-input", "ai-unlock-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
+    const rem = $("ai-remember");
+    if (rem) rem.checked = false;
+    const st = $("ai-review-status");
+    if (st) st.textContent = "";
+    aiSetMsg("已清除 API Key 与设置（sessionStorage、本机加密密文、内存均已清空；仓库/线上从未保存过密钥）。", "ok");
+    aiRenderAll();
+  }
+
+  async function aiInvoke(task) {
+    if (!LocalAI || !AIProto) {
+      aiSetMsg("AI 组件未加载：缺少 assets/ai-local.js / assets/ai-protocol.js / data/ai_protocol.js，请刷新页面或重新构建站点。", "error");
+      return;
+    }
+    if (aiState.busy) return;
+    if (aiState.storageMode === "vault_locked" && !aiHasKey()) {
+      aiSetMsg("密钥已加密保存在本机，请先在「AI添加」中输入解锁口令解锁。", "warn");
+      aiOpenAccess(true);
+      return;
+    }
+    if (!aiHasKey()) {
+      aiSetMsg("尚未配置 API Key：请点击右上角「AI添加」填写并测试连接。", "warn");
+      aiOpenAccess(true);
+      return;
+    }
+    const v = LocalAI.validateSettings(aiState.settings);
+    if (!v.ok) { aiSetMsg("当前 AI 设置无效：" + v.error, "error"); aiOpenAccess(true); return; }
+    const payload = task === "daily_review" ? LocalAI.buildDailyReviewPayload(DATA) : LocalAI.buildProposalPayload(DATA);
+    aiState.busy = true;
+    aiRenderAll();
+    const statusEl = $("ai-review-status");
+    if (statusEl) {
+      statusEl.textContent = task === "daily_review"
+        ? "正在按 AI 协议生成盘后复盘摘要…（会消耗一次 API 调用）"
+        : "正在按 AI 协议生成因子调整提案…（只提案，不生效；会消耗一次 API 调用）";
+    }
+    const t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    try {
+      const out = await AIProto.runTask({ task: task, payload: payload, settings: aiState.settings, callChat: LocalAI.callChat });
+      const res = out.res || {};
+      const validation = out.validation || { ok: false, errors: ["校验器无返回"], warnings: [], code: "protocol" };
+      const ms = Math.round(((typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()) - t0);
+      const usage = res.usage || {};
+      const meta = `model=${res.model || "—"} · 用时 ${ms}ms · tokens=${usage.total_tokens == null ? "—" : usage.total_tokens} · 尝试 ${out.attempts || 1} 次${out.repaired ? "（含 1 次按协议修复）" : ""} · ${aiNowText()}`;
+      const usageNote = `prompt_tokens=${usage.prompt_tokens == null ? "—" : usage.prompt_tokens} / completion_tokens=${usage.completion_tokens == null ? "—" : usage.completion_tokens} / total_tokens=${usage.total_tokens == null ? "—" : usage.total_tokens}`;
+      if (task === "daily_review") {
+        aiState.last = {
+          ok: !!validation.ok, errors: validation.errors || [], warnings: validation.warnings || [],
+          meta: meta, text: res.text || "", parsed: res.parsed, usageNote: usageNote, repaired: !!out.repaired,
+          title: `AI 盘后复盘摘要（数据日 ${payload.trade_date || "—"}）`,
+        };
+        if (statusEl) statusEl.textContent = validation.ok ? "生成完成：已通过 AI 协议校验（仅展示；未写库、未自动应用、未调参）。" : "输出未通过 AI 协议校验（已拒绝作为正式结果），请查看原因后重试。";
+      } else {
+        aiState.proposal = {
+          ok: !!validation.ok, errors: validation.errors || [], warnings: validation.warnings || [],
+          meta: meta, text: res.text || "", parsed: res.parsed, usageNote: usageNote, repaired: !!out.repaired,
+          title: `AI 因子调整提案（数据日 ${payload.as_of || "—"}）`,
+        };
+        if (statusEl) statusEl.textContent = validation.ok ? "提案已生成并通过协议校验：仅为提案，需离线回测与本人确认，本页面不会自动应用。" : "提案输出未通过 AI 协议校验（已拒绝），请查看原因后重试。";
+      }
+      if (!validation.ok) {
+        aiSetMsg(validation.code === "key_leak" ? "检测到疑似密钥泄露：已拒绝展示，请立即到供应商控制台轮换密钥。" : "协议校验未通过：" + (validation.errors || []).slice(0, 3).join("；"), "error");
+      } else {
+        aiSetMsg("", "muted");
+      }
+    } catch (e) {
+      if (task === "daily_review") aiState.last = null; else aiState.proposal = null;
+      if (statusEl) statusEl.textContent = "";
+      aiSetMsg((task === "daily_review" ? "生成失败：" : "提案生成失败：") + aiErrorText(e), "error");
+    } finally {
+      aiState.busy = false;
+      aiRenderAll();
+    }
   }
 
   aiLoad();
-  if ($("ai-local-card") && LocalAI) {
-    $("ai-save-btn").addEventListener("click", () => {
-      if (!aiLocalAllowed()) return;
-      const v = LocalAI.validateSettings(aiDraftSettings());
-      if (!v.ok) { aiSetMsg("保存失败：" + v.error, "error"); return; }
-      const s = v.settings;
-      s.saved_at = new Date().toISOString().replace("T", " ").slice(0, 19);
-      aiState.settings = s;
-      const stored = aiPersist(s);
-      aiState.last = null;
-      $("ai-review-status").textContent = "";
-      renderAiLocal();
-      aiSetMsg(stored ? `已保存到本机浏览器（密钥 ${LocalAI.maskKey(s.api_key)}，只存于本机 localStorage；输入框已清空，之后只显示掩码）` : "已保存在当前页面，但浏览器 localStorage 不可用（刷新后会丢失）", stored ? "ok" : "error");
-    });
-    $("ai-clear-btn").addEventListener("click", () => {
-      if (!aiLocalAllowed()) return;
-      aiState.settings = LocalAI.normalizeSettings(null);
-      try { localStorage.removeItem(aiStorageKey()); } catch (e) { aiState.storageOk = false; }
-      aiState.last = null;
-      ["ai-key-input", "ai-base-input", "ai-model-input"].forEach((id) => { const el = $(id); if (el) el.value = ""; });
-      $("ai-review-status").textContent = "";
-      renderAiLocal();
-      aiSetMsg("已清除本机保存的 API Key 与自定义设置（摘要结果已清空）；仓库/线上从未保存过密钥。", "ok");
-    });
-    $("ai-test-btn").addEventListener("click", async () => {
-      if (!aiLocalAllowed() || aiState.busy) return;
-      const v = LocalAI.validateSettings(aiDraftSettings());
-      if (!v.ok) { aiSetMsg("测试连接失败：" + v.error, "error"); return; }
-      aiState.busy = true; renderAiLocal();
-      aiSetMsg("正在测试连接（不保存设置）…", "muted");
-      try {
-        const res = await LocalAI.testConnection(v.settings);
-        aiSetMsg(`连接成功：model=${res.model}，用时 ${res.latencyMs}ms，回复=${JSON.stringify(res.sample)}（未保存任何设置）`, "ok");
-      } catch (e) {
-        aiSetMsg("连接失败：" + (e && e.message ? e.message : String(e)), "error");
-      } finally { aiState.busy = false; renderAiLocal(); }
-    });
-    $("ai-review-btn").addEventListener("click", async () => {
-      if (!aiLocalAllowed() || aiState.busy) return;
-      const v = LocalAI.validateSettings(aiDraftSettings());
-      if (!v.ok) { aiSetMsg("生成失败：" + v.error, "error"); $("ai-review-status").textContent = ""; return; }
-      aiState.busy = true; renderAiLocal();
-      $("ai-review-status").textContent = "正在生成 AI 盘后复盘摘要…（会消耗一次 API 调用）";
-      try {
-        const payload = LocalAI.buildDailyReviewPayload(DATA);
-        const messages = LocalAI.buildDailyReviewMessages(payload);
-        const t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
-        const res = await LocalAI.callChat(v.settings, messages, { jsonMode: true, maxTokens: 900, temperature: 0.2, timeoutMs: 30000 });
-        const ms = Math.round(((typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()) - t0);
-        const check = LocalAI.validateSummary(res.parsed);
-        const usage = res.usage || {};
-        aiState.last = {
-          title: `AI 盘后复盘摘要（数据日 ${payload.trade_date || "—"}）`,
-          meta: `model=${res.model} · 用时 ${ms}ms · tokens=${usage.total_tokens == null ? "—" : usage.total_tokens} · ${new Date().toLocaleString()}`,
-          text: res.text, parsed: res.parsed, missing: check.missing, summaryOk: check.ok,
-          usageNote: `prompt_tokens=${usage.prompt_tokens == null ? "—" : usage.prompt_tokens} / completion_tokens=${usage.completion_tokens == null ? "—" : usage.completion_tokens} / total_tokens=${usage.total_tokens == null ? "—" : usage.total_tokens}`,
-        };
-        aiSetMsg("", "muted");
-        $("ai-review-status").textContent = check.ok ? "生成完成（仅展示；未写库、未自动应用、未调参）。" : "生成完成，但输出结构不完整（已显示原始文本）。";
-      } catch (e) {
-        aiState.last = null;
-        $("ai-review-status").textContent = "";
-        aiSetMsg("生成失败：" + (e && e.message ? e.message : String(e)), "error");
-      } finally { aiState.busy = false; renderAiLocal(); }
-    });
-  }
+  aiRenderAll();
+  aiRenderNews();
+  aiRenderProtoFold();
+
+  if ($("ai-add-btn")) $("ai-add-btn").addEventListener("click", () => aiOpenAccess(true));
+  if ($("ai-manage-btn")) $("ai-manage-btn").addEventListener("click", () => aiOpenAccess(true));
+  if ($("ai-access-close")) $("ai-access-close").addEventListener("click", aiCloseAccess);
+  if ($("ai-access-backdrop")) $("ai-access-backdrop").addEventListener("click", (e) => { if (e.target === $("ai-access-backdrop")) aiCloseAccess(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && aiState.modalOpen) aiCloseAccess(); });
+  if ($("ai-open-review-btn")) $("ai-open-review-btn").addEventListener("click", () => {
+    aiCloseAccess();
+    activateTab("tab-5", true);
+    setTimeout(() => { const card = $("ai-local-card"); if (card && card.scrollIntoView) { try { card.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (err) { /* ignore */ } } }, 120);
+  });
+  if ($("ai-preset-select")) $("ai-preset-select").addEventListener("change", (e) => {
+    const preset = AI_PRESETS[e.target.value];
+    if (!preset || e.target.value === "custom") return;
+    const baseEl = $("ai-base-input");
+    const modelEl = $("ai-model-input");
+    if (baseEl) baseEl.value = preset.base_url;
+    if (modelEl) modelEl.value = preset.model;
+  });
+  if ($("ai-base-input")) $("ai-base-input").addEventListener("input", () => aiSyncPreset());
+  if ($("ai-remember")) $("ai-remember").addEventListener("change", () => aiRenderModal());
+  if ($("ai-submit-btn")) $("ai-submit-btn").addEventListener("click", () => { aiSubmit(); });
+  if ($("ai-unlock-btn")) $("ai-unlock-btn").addEventListener("click", () => { aiUnlock(); });
+  if ($("ai-clear-btn")) $("ai-clear-btn").addEventListener("click", () => { aiClear(); });
+  if ($("ai-review-btn")) $("ai-review-btn").addEventListener("click", () => { aiInvoke("daily_review"); });
+  if ($("ai-proposal-btn")) $("ai-proposal-btn").addEventListener("click", () => { aiInvoke("factor_proposal"); });
 
   // ================= 手动更新（触发 GitHub Actions 刷新：进度 / 预计剩余 / 结果摘要 / 失败重试） =================
   const UC = window.UpdateCenter || null;
@@ -3722,6 +4131,8 @@
   renderSignals();
   renderPaper();
   renderMonitor();
-  renderAiLocal();
+  aiRenderAll();
+  aiRenderNews();
+  aiRenderProtoFold();
   initUpdateCenter();
 })();

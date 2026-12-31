@@ -121,6 +121,28 @@ def cmd_board_members(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_news(args: argparse.Namespace) -> int:
+    """抓取公开新闻/公告（带发布日期）并入库，供页面 AI 分析引用；单源失败不影响其他源。"""
+    from .news import refresh_news
+
+    conn = store.connect(DB_PATH)
+    try:
+        summary = refresh_news(conn, per_source=int(getattr(args, "per_source", None) or 40), progress=_p)
+        _p(
+            "新闻/公告: "
+            + "，".join(
+                f"{s['name']} {s['status']}({s['count']})" + (f"[{s.get('error_kind')}]" if s.get("error_kind") else "")
+                for s in summary.get("sources", [])
+            )
+            + f"；库内 {summary.get('total_items', 0)} 条，最近新闻日 {summary.get('latest_news_date')}，"
+            f"{'有可用缓存' if summary.get('available') else '暂无数据'}"
+            + ("，部分来源失败（已保留旧数据）" if summary.get("degraded") else "")
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -286,6 +308,12 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         # 板块成分基于「已发布交易日」的概念快照（latest_trade_date）：即使日历日行情未齐而回退上一完整交易日，
         # 该交易日的 concept_daily 已存在，仍可正常抓取/续抓（不再因 data_incomplete 跳过，避免首次永远抓不到）
         cmd_board_members(args)
+    if not getattr(args, "skip_news", False):
+        # 公开新闻/公告（带发布日期）：多源独立抓取，单源失败保留旧缓存，供页面 AI 分析引用
+        try:
+            cmd_news(args)
+        except Exception as exc:  # noqa: BLE001 - 新闻失败不阻断刷新与页面生成
+            _p(f"[警告] 新闻/公告抓取异常（继续生成页面，沿用已有缓存）：{type(exc).__name__}: {str(exc)[:120]}")
     if not args.skip_web:
         cmd_build_web(args)
     return 0
@@ -365,6 +393,31 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         else:
             _p("板块成分: 尚未抓取，请运行：python -m quantlab board-members（或 refresh 自动分批补齐）")
+        news_raw = store.get_meta(conn, "news_summary")
+        if news_raw:
+            try:
+                ns = json.loads(news_raw)
+            except Exception:  # noqa: BLE001
+                ns = {}
+            srcs = "，".join(
+                f"{s.get('name')} {s.get('status')}({s.get('count', 0)})"
+                + (f"[{s.get('error_kind')}]" if s.get("error_kind") else "")
+                for s in (ns.get("sources") or [])
+            )
+            _p(
+                f"新闻/公告: 库内 {ns.get('total_items', 0)} 条，最近新闻日 {ns.get('latest_news_date')}；"
+                f"{srcs or '无来源记录'}；更新 {ns.get('updated_at')}"
+                + ("（部分来源失败，沿用旧缓存）" if ns.get("degraded") else "")
+            )
+        else:
+            _p("新闻/公告: 尚未抓取，请运行：python -m quantlab news（或 refresh 自动抓取）")
+        proto_path = ROOT / "config" / "ai_protocol.json"
+        if proto_path.exists():
+            try:
+                proto = json.loads(proto_path.read_text(encoding="utf-8"))
+                _p(f"AI 协议: {proto.get('id')} v{proto.get('version')}（{proto_path}）")
+            except Exception:  # noqa: BLE001
+                pass
         bt_raw = store.get_meta(conn, "backtest_summary")
         if bt_raw:
             b = json.loads(bt_raw)
@@ -570,6 +623,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-signals", action="store_true", help="跳过个股 K 线与买卖点扫描（保留上一份结果）")
             p.add_argument("--skip-concept-deep", action="store_true", help="跳过重点概念成分抓取与深度报告（保留上一份结果）")
             p.add_argument("--skip-board-members", action="store_true", help="跳过板块完整成分抓取（保留已有缓存，页面仍用缓存导出）")
+            p.add_argument("--skip-news", action="store_true", help="跳过公开新闻/公告抓取（保留已有缓存，页面仍用缓存导出）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -612,6 +666,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-boards", type=int, default=None, help="本次最多抓取的板块数（默认 0=不限制，单次抓取时间上限 300 秒）")
     p.set_defaults(func=cmd_board_members)
 
+    p = sub.add_parser("news", help="抓取公开新闻/公告（同花顺/新浪财经/巨潮，带发布日期），供页面 AI 分析引用")
+    p.add_argument("--per-source", type=int, default=40, help="每个来源抓取条数上限（默认 40，最大 50）")
+    p.set_defaults(func=cmd_news)
+
     p = sub.add_parser("paper-universe", help="生成/重置离线模拟盘标的池配置（默认取信号观察池）")
     p.add_argument("--ranking", action="store_true", help="改为按最新打分前列生成（主板50/创业板15/ETF10）")
     p.set_defaults(func=cmd_paper_universe)
@@ -620,7 +678,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_ai_status)
 
     p = sub.add_parser("ai-run", help="通过统一入口运行一个 AI 分析任务（--dry-run 不发请求；真实调用需本地配置密钥）")
-    p.add_argument("--task", default=None, help="任务名（内置：daily_review / factor_explain / freeform）")
+    p.add_argument("--task", default=None, help="任务名（内置：daily_review / factor_proposal / factor_explain / freeform；输出按 AI 协议校验）")
     p.add_argument("--list-tasks", action="store_true", help="列出已注册任务")
     p.add_argument("--input", default=None, help="输入 JSON 文件路径；- 表示从标准输入读取")
     p.add_argument("--input-json", default=None, help="直接以内联 JSON 字符串作为输入")

@@ -19,7 +19,10 @@
         <p>多因子 · 复盘 · 回测 · 因子复核 · K线买卖点 · 模拟盘 · 离线优先</p>
       </div>
     </div>
-    <div class="top-status" id="top-status" aria-live="polite"></div>
+    <div class="topbar-right">
+      <div class="top-status" id="top-status" aria-live="polite"></div>
+      <button class="btn ai-add-btn" id="ai-add-btn" type="button" aria-haspopup="dialog" aria-controls="ai-access-backdrop" title="AI添加：填写 API Key 接入 AI 分析与提案（密钥只保存在本浏览器，不上传 GitHub）">AI添加</button>
+    </div>
   </header>
 
   <!-- 手动更新（数据刷新）：按钮 + 进度 + 结果摘要；入口放在页头下方显眼位置 -->
@@ -558,40 +561,25 @@
       <div class="card" id="ai-local-card">
         <div class="section-head compact">
           <div>
-            <h3>AI 盘后复盘摘要（本地直连 · 可选）</h3>
+            <h3>AI 研究助手（按 AI 协议执行 · 可选）</h3>
             <p class="muted small" id="ai-local-sub">—</p>
           </div>
           <div class="head-chips" id="ai-local-chips"></div>
         </div>
-        <div id="ai-local-remote-note" class="notice hidden" style="margin-bottom:0"></div>
-        <div id="ai-local-body" class="hidden">
-          <div class="notice" style="margin-bottom:10px">
-            <b>安全边界：</b>API 密钥只保存在<strong>本机浏览器</strong> localStorage（key <code>quantlab.ai.ui.v1</code>，明文），不上传、不入库、不进页面数据包；浏览器会直接请求你填写的 API 地址（默认 DeepSeek），请求数据会发送给该供应商。请仅在个人设备使用，勿在共享电脑保存密钥；如怀疑泄露请到供应商控制台作废重发。此入口只在 <code>localhost / 127.0.0.1 / file://</code> 打开时显示，线上公开页面不提供。
+        <div class="notice" id="ai-local-remote-note" style="margin-bottom:10px">
+          <b>安全边界：</b>API Key 只保存在你的浏览器（默认当前标签页 <code>sessionStorage</code>；勾选「加密记住」时为 PBKDF2 + AES-GCM 密文，磁盘无明文），<strong>不上传 GitHub、不写入仓库/页面数据包/日志</strong>；浏览器只直连你填写的 AI 供应商地址。所有生成/分析/提案请求都会自动注入《AI 研究协议》系统提示词并按协议校验输出；AI 仅提案，不自动应用、不写库、不改代码。怀疑密钥泄露请到供应商控制台作废重发。
+        </div>
+        <div id="ai-local-body">
+          <div class="toolbar ai-actions" style="margin-bottom:8px">
+            <button class="btn" id="ai-manage-btn" type="button">AI 连接设置（右上角「AI添加」）</button>
+            <button class="btn" id="ai-review-btn" type="button">生成 AI 盘后复盘摘要</button>
+            <button class="btn ghost" id="ai-proposal-btn" type="button">生成因子调整提案（只提案）</button>
           </div>
-          <div class="ai-grid">
-            <div class="ai-form">
-              <label class="paper-field"><span class="paper-field-label">API Key</span>
-                <input id="ai-key-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入 API Key（保存后只显示掩码）" /></label>
-              <label class="paper-field"><span class="paper-field-label">Base URL（OpenAI 兼容）</span>
-                <input id="ai-base-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" /></label>
-              <label class="paper-field"><span class="paper-field-label">模型</span>
-                <input id="ai-model-input" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat" /></label>
-              <div class="toolbar ai-actions">
-                <button class="btn" id="ai-save-btn" type="button">保存设置</button>
-                <button class="btn ghost" id="ai-test-btn" type="button">测试连接</button>
-                <button class="btn ghost" id="ai-clear-btn" type="button">清除密钥</button>
-              </div>
-              <div id="ai-settings-msg" class="muted small"></div>
-            </div>
-            <div class="ai-run">
-              <p class="muted small" style="margin:0 0 8px">用当前页面的最近交易日盘后数据（市场广度、涨跌停/连板、概念轮动、盘后监控统计、信号 5 日档位命中率）生成结构化复盘摘要。点击会消耗一次 API 调用并产生费用；结果只展示，不写库、不自动应用、不调参。</p>
-              <div class="toolbar ai-actions">
-                <button class="btn" id="ai-review-btn" type="button">生成 AI 盘后复盘摘要</button>
-              </div>
-              <div id="ai-review-status" class="muted small"></div>
-              <div id="ai-review-result" class="hidden"></div>
-            </div>
-          </div>
+          <div id="ai-settings-msg" class="muted small" aria-live="polite"></div>
+          <div id="ai-review-status" class="muted small" aria-live="polite"></div>
+          <div id="ai-review-result" class="hidden"></div>
+          <div id="ai-proposal-result" class="hidden"></div>
+          <div id="ai-news-block" class="ai-news"></div>
         </div>
       </div>
     </section>
@@ -760,6 +748,67 @@
     <footer class="footer" id="footer"></footer>
   </main>
 
+  <!-- AI 接入弹窗：API Key 密码输入 / 连接状态 / 加密保险库 / 协议要点 -->
+  <div class="modal-backdrop hidden" id="ai-access-backdrop" aria-hidden="true">
+    <div class="modal ai-modal" role="dialog" aria-modal="true" aria-labelledby="ai-access-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="ai-access-title">AI 接入</h3>
+          <p class="muted small">填写 API Key 后，页面内的复盘生成、分析与因子提案均按《AI 研究协议》执行；密钥只保存在本浏览器，不上传 GitHub。</p>
+        </div>
+        <button class="icon-btn" id="ai-access-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="ai-status-bar" aria-live="polite">
+          <span class="ai-status-pill idle" id="ai-conn-pill">未连接</span>
+          <span class="muted small" id="ai-conn-detail">尚未填写 API Key</span>
+        </div>
+        <div class="notice ai-sec-note">
+          <b>密钥规则：</b>输入框为密码类型，保存后立即清空、仅显示掩码（如 <code>sk-***abcd</code>）；默认只存当前标签页，关闭即失效；勾选「加密记住」后以 PBKDF2-SHA256 + AES-GCM 密文存本机，需口令解锁。密钥不会进入 URL、日志、提示词或页面数据包，也不会上传 GitHub；AI 输出若回显密钥会被拒绝展示并提示轮换。
+        </div>
+        <div class="ai-form-grid">
+          <label class="paper-field"><span class="paper-field-label">供应商预设</span>
+            <select id="ai-preset-select" class="ai-select">
+              <option value="deepseek">DeepSeek（api.deepseek.com）</option>
+              <option value="dashscope">通义千问 DashScope（兼容模式）</option>
+              <option value="moonshot">Moonshot Kimi</option>
+              <option value="zhipu">智谱 GLM</option>
+              <option value="openai">OpenAI</option>
+              <option value="custom">自定义（OpenAI 兼容）</option>
+            </select></label>
+          <label class="paper-field"><span class="paper-field-label">Base URL（OpenAI 兼容，必须 https://；本机可用 http://localhost）</span>
+            <input id="ai-base-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.deepseek.com/v1" /></label>
+          <label class="paper-field"><span class="paper-field-label">模型</span>
+            <input id="ai-model-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="deepseek-chat" /></label>
+          <label class="paper-field"><span class="paper-field-label">API Key</span>
+            <input id="ai-key-input" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入 API Key（保存后只显示掩码）" /></label>
+        </div>
+        <div class="ai-vault-opts">
+          <label class="ai-check"><input type="checkbox" id="ai-remember" /> <span>加密记住到本机（需设置解锁口令；磁盘不存明文密钥）</span></label>
+          <div id="ai-pass-wrap" class="hidden">
+            <label class="paper-field"><span class="paper-field-label">解锁口令（至少 6 位，仅用于本机加密/解密，不会上传）</span>
+              <input id="ai-pass-input" type="password" autocomplete="new-password" placeholder="输入口令以加密保存 API Key" /></label>
+          </div>
+        </div>
+        <div id="ai-unlock-row" class="ai-unlock-row hidden">
+          <span class="muted small">本机已加密保存密钥 <b id="ai-vault-mask">—</b>，输入口令解锁：</span>
+          <input id="ai-unlock-input" type="password" autocomplete="off" placeholder="解锁口令" />
+          <button class="btn" id="ai-unlock-btn" type="button">解锁</button>
+        </div>
+        <div class="toolbar ai-actions">
+          <button class="btn" id="ai-submit-btn" type="button">保存并测试连接</button>
+          <button class="btn ghost" id="ai-clear-btn" type="button">清除密钥与设置</button>
+          <button class="btn ghost" id="ai-open-review-btn" type="button">去生成 AI 复盘</button>
+        </div>
+        <div id="ai-access-msg" class="muted small" aria-live="polite"></div>
+        <details class="fold ai-proto-fold" id="ai-proto-fold">
+          <summary>查看 AI 协议要点（v<span id="ai-proto-ver">—</span>；每次请求自动注入系统提示词并按协议校验输出）</summary>
+          <div class="fold-body" id="ai-proto-body"></div>
+        </details>
+      </div>
+    </div>
+  </div>
+
   <!-- 个股详情弹层：基本信息 + K线图 + 因子明细 -->
   <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal stock-modal">
@@ -789,8 +838,10 @@
       } catch (e) {}
     })();
   </script>
+  <script src="data/ai_protocol.js"></script>
   <script src="assets/paper.js"></script>
   <script src="assets/monitor.js"></script>
+  <script src="assets/ai-protocol.js"></script>
   <script src="assets/ai-local.js"></script>
   <script src="assets/update.js"></script>
   <script src="assets/stock-detail.js"></script>

@@ -257,3 +257,12 @@ python -m pytest tests/test_ai.py tests/test_ai_security.py -q
 - **错误处理**：401/403 → 「AI 鉴权失败…」（不重试）；429 → 限流/配额；400/404/422 → 请求被拒（模型名/参数/接口地址）；5xx → 服务异常；超时（30s AbortController）→ 超时；网络/CORS → 提示无法连接/可能不支持跨域；返回非 JSON 或缺 choices → 响应异常。所有错误文本与详情经 `redact()` 去除密钥（页面实测 401 详情中的 key 显示为 `***`）。
 - **安全边界（必读）**：浏览器 `localStorage` 为明文，任何能使用这台浏览器/这个 profile 的人、或页面被 XSS 时都可读取该 key；**仅限个人设备使用**，不要在共享电脑/公共设备保存密钥，不要截图含密钥/输入框的界面，怀疑泄露请立即到供应商控制台作废重发。线上公开页面不提供输入框，也没有任何密钥。
 - **相关文件**：`web/assets/ai-local.js`（`local-ai-v1`，UMD：浏览器 `window.LocalAI` / Node `module.exports`）；`web/assets/app.js` 的 `renderAiLocal()` 与事件；`tests/test_ai_local_js.js` 10 项单测（本地判定、校验/掩码、载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法 JSON、连接测试、摘要校验）。
+
+## AI 研究协议（v0.15，`config/ai_protocol.json`）
+
+所有 AI 调用的系统提示词、输出校验与错误处理遵循 `config/ai_protocol.json`（可读版 `docs/ai_protocol.md`，页面版 `web/data/ai_protocol.{js,json}`）：
+
+- 任务：`daily_review`（含 `citations`）、`factor_proposal`（只提案：权重 0~2、单次 ±0.2、≤5 条、`backtest_required=true`、`auto_apply=false`、`status=proposed`、引用必须存在）、`factor_explain`、`freeform`。
+- 校验位置：`quantlab/ai/protocol.py`（`validate_output`）由 `client.validate_task_output` 调用；前端 `web/assets/ai-protocol.js` 实现同一套规则与最多 1 次自动修复。
+- 密钥安全：`validate_output` 检测响应中的完整密钥/疑似密钥片段（code=`key_leak`）；错误与日志脱敏；不写入仓库与生成产物。
+- 页面入口：右上角「AI添加」→ AI 接入弹窗；密钥默认仅当前标签页 `sessionStorage`，可选口令加密（PBKDF2-SHA256 150000 + AES-GCM）存 `localStorage`。

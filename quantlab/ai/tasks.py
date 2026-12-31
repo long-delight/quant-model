@@ -18,15 +18,22 @@ from typing import Any, Mapping
 
 from .errors import AITaskError
 from .models import AITask
+from .protocol import disclaimer, load_protocol, system_prompt, task_spec
 
 TASKS: dict[str, AITask] = {}
 _TASK_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 
-SAFETY_RULES = (
-    "硬性规则：只使用用户提供的数据，不编造数字、事件或个股；数据不足时在对应字段明确写出；"
-    "不荐股、不给买卖指令/目标价/仓位建议、不承诺收益；遇到投资决策问题只做研究性说明并提示风险；"
-    "简体中文；不输出与任务无关的内容。"
-)
+
+def _protocol_prompt(task_name: str, role: str) -> str:
+    """任务系统提示词 = AI 协议基础提示词 + 任务角色说明（均来自 config/ai_protocol.json）。"""
+    spec = task_spec(task_name) or {}
+    head = f"当前任务：{spec.get('title') or task_name}。{role}"
+    return f"{system_prompt()}\n{head}"
+
+
+def _spec_lines(task_name: str) -> str:
+    spec = task_spec(task_name) or {}
+    return "\n".join(str(x) for x in (spec.get("output_spec") or []))
 
 
 def register_task(task: AITask, *, overwrite: bool = False) -> AITask:
@@ -68,16 +75,10 @@ def _payload_text(payload: Mapping[str, Any], limit: int = 6000) -> str:
 
 def _build_daily_review(payload: Mapping[str, Any]) -> str:
     return (
-        "以下是 A 股某个交易日收盘后的结构化复盘数据（JSON，可能因长度被截断）。\n"
-        "请只依据这些数据写盘后复盘摘要。\n\n"
+        "以下是 A 股某个交易日收盘后的结构化复盘数据（JSON，可能因长度被截断；news 为按日期整理的公开新闻/公告，引用格式 news:<id>）。\n"
+        "请只依据这些数据写盘后复盘摘要，事实性结论必须给出 citations 引用。\n\n"
         f"```json\n{_payload_text(payload)}\n```\n\n"
-        "只返回一个 JSON 对象（不要输出 JSON 之外的文字），字段：\n"
-        "- summary：字符串，≤180 字，概括当日市场状态、情绪与主要线索；\n"
-        "- key_points：字符串数组，3~6 条，每条 ≤60 字，必须是数据中能看到的客观事实；\n"
-        "- risks：字符串数组，≤4 条，指出数据反映的风险或不确定性；\n"
-        "- data_gaps：字符串数组，≤4 条，指出数据缺口或口径限制；\n"
-        "- compliance：固定为「本内容仅基于给定数据的研究摘要，不构成投资建议」。\n"
-        "不要给出个股买卖建议、目标价或收益预测。"
+        + _spec_lines("daily_review")
     )
 
 
@@ -90,6 +91,16 @@ def _build_factor_explain(payload: Mapping[str, Any]) -> str:
         "- how_to_read：字符串数组，2~5 条，读法与使用注意；\n"
         "- caveats：字符串数组，1~4 条，局限与可能的误用（如与其它因子重叠、样本偏差）；\n"
         "不要把它说成能稳定预测收益，不做收益承诺，不推荐个股。"
+    )
+
+
+def _build_factor_proposal(payload: Mapping[str, Any]) -> str:
+    return (
+        "以下是当前因子权重、因子验证/回测摘要、近期市场与新闻（JSON，可能因长度被截断）。\n"
+        "请只依据这些数据提出受约束的因子调整提案；你只能提案（status=proposed），不得声称已生效。\n"
+        "proposals 为空数组是允许的（没有把握时不要硬提）。\n\n"
+        f"```json\n{_payload_text(payload)}\n```\n\n"
+        + _spec_lines("factor_proposal")
     )
 
 
@@ -112,12 +123,12 @@ register_task(
     AITask(
         name="daily_review",
         title="盘后复盘摘要",
-        description="输入最近交易日复盘数据（trade_date、market、signals 等），返回结构化复盘摘要/要点/风险/缺口。",
-        system_prompt="你是个人 A 股量化研究工作台的盘后复盘助手。" + SAFETY_RULES,
+        description="输入最近交易日复盘数据（trade_date、market、signals、news 等），返回按协议校验的结构化复盘摘要/要点/风险/缺口/引用。",
+        system_prompt=_protocol_prompt("daily_review", "你是盘后复盘助手；只依据给定数据与新闻写摘要。"),
         build_user_prompt=_build_daily_review,
         output="json",
         required_fields=("trade_date", "market"),
-        output_fields=("summary", "key_points", "risks", "data_gaps", "compliance"),
+        output_fields=("summary", "key_points", "risks", "data_gaps", "citations", "compliance"),
         temperature=0.2,
         max_tokens=900,
         json_mode=True,
@@ -129,7 +140,7 @@ register_task(
         name="factor_explain",
         title="因子/指标释义",
         description="输入 factor（定义/公式等）与可选 stats，返回通俗解释、读法与局限。",
-        system_prompt="你是量化因子与指标的解释助手。" + SAFETY_RULES,
+        system_prompt=_protocol_prompt("freeform", "你是量化因子与指标的解释助手；只解释定义与统计口径，不做收益承诺、不推荐个股。"),
         build_user_prompt=_build_factor_explain,
         output="json",
         required_fields=("factor",),
@@ -145,7 +156,7 @@ register_task(
         name="freeform",
         title="通用问答",
         description="输入 prompt 与可选 context，返回纯文本回答；用于临时分析/探索。",
-        system_prompt="你是个人量化研究工作台的通用问答助手。" + SAFETY_RULES,
+        system_prompt=_protocol_prompt("freeform", "你是个人量化研究工作台的研究问答助手；只做研究性分析，不荐股、不给买卖指令。"),
         build_user_prompt=_build_freeform,
         output="text",
         required_fields=("prompt",),
@@ -153,5 +164,21 @@ register_task(
         temperature=0.3,
         max_tokens=800,
         json_mode=False,
+    )
+)
+
+register_task(
+    AITask(
+        name="factor_proposal",
+        title="因子调整提案（只提案，不生效）",
+        description="输入 as_of/weights/factors/回测与新闻等，返回符合 AI 协议约束的因子权重/开关调整提案；永不自动生效。",
+        system_prompt=_protocol_prompt("factor_proposal", "你只能提出因子调整提案（proposed），不得声称已生效，不得修改代码或公式。"),
+        build_user_prompt=_build_factor_proposal,
+        output="json",
+        required_fields=("as_of", "weights"),
+        output_fields=("protocol_version", "as_of", "summary", "proposals", "data_gaps", "compliance"),
+        temperature=0.3,
+        max_tokens=1200,
+        json_mode=True,
     )
 )

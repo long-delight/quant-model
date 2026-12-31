@@ -17,6 +17,11 @@
 
   const VERSION = "local-ai-v1";
   const CFG_KEY = "quantlab.ai.ui.v1";
+  // AI 协议执行器（浏览器由 index.html 先加载 assets/ai-protocol.js；Node 单测按相对路径 require）
+  let Proto = (typeof self !== "undefined" && self.AIProtocol) || (typeof globalThis !== "undefined" && globalThis.AIProtocol) || null;
+  if (!Proto && typeof require === "function") {
+    try { Proto = require("./ai-protocol.js"); } catch (e) { Proto = null; }
+  }
   const DEFAULTS = {
     provider: "openai_compatible",
     base_url: "https://api.deepseek.com/v1",
@@ -131,6 +136,9 @@
   /** 从页面 QUANT_DATA 提取盘后复盘所需的最小聚合数据（不含任何密钥/个人数据）。 */
   function buildDailyReviewPayload(data) {
     const d = data && typeof data === "object" ? data : {};
+    const news = Proto && typeof Proto.newsForPrompt === "function"
+      ? Proto.newsForPrompt(d.news, { maxDates: 2, perDate: 5, summaryChars: 56 })
+      : [];
     const meta = d.meta || {};
     const mkt = d.market || {};
     const mon = (d.monitor && d.monitor.stats) || {};
@@ -194,10 +202,18 @@
         tiers_5d: tiers5,
         note: "tiers_5d 为信号后第 5 个交易日相对沪深300 的命中率（历史统计；cost_adj_hit_rate 为扣往返成本后的口径）。",
       },
+      news: news,
+      news_note: news.length
+        ? "公开新闻/公告（按日期；可能发布于 trade_date 之后，引用需带日期，格式 news:<id>）"
+        : "本次数据包无可用新闻/公告（data_gaps 需注明）",
     };
   }
 
   function buildDailyReviewMessages(payload) {
+    // 优先使用 AI 协议（config/ai_protocol.json）的系统提示词与输出契约，保证生成内容遵循协议
+    if (Proto && typeof Proto.buildMessages === "function") {
+      try { return Proto.buildMessages("daily_review", payload); } catch (e) { /* 协议缺失时回退内置提示词 */ }
+    }
     const user =
       "以下是 A 股某个交易日收盘后的结构化复盘数据（JSON，可能因长度被截断）。\n" +
       "请只依据这些数据写盘后复盘摘要。\n\n" +
@@ -206,6 +222,94 @@
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: user },
     ];
+  }
+
+  function buildProposalMessages(payload) {
+    if (Proto && typeof Proto.buildMessages === "function") return Proto.buildMessages("factor_proposal", payload);
+    throw aiErr("config", "AI 协议未加载，无法构造因子提案请求");
+  }
+
+  /** 从页面 QUANT_DATA 提取因子调整提案所需的最小上下文（权重、IC、回测、市场、新闻）。 */
+  function buildProposalPayload(data) {
+    const d = data && typeof data === "object" ? data : {};
+    const meta = d.meta || {};
+    const scores = d.scores || {};
+    const factors = ((d.factors || {}).implemented) || [];
+    const byKey = {};
+    factors.forEach((f) => { if (f && f.key) byKey[f.key] = f; });
+    const weights = asArray(scores.weights).map((w) => {
+      const f = byKey[w && w.key] || {};
+      return { key: w && w.key, label: f.label || (w && w.key), weight: numOrNull(w && w.weight) };
+    });
+    const bt = d.backtest || {};
+    const pickPerf = (o) => (o && typeof o === "object" ? {
+      ann: numOrNull(o.annualized_return),
+      excess: numOrNull(o.excess_annualized_return),
+      mdd: numOrNull(o.max_drawdown),
+      sharpe: numOrNull(o.sharpe),
+      ir: numOrNull(o.information_ratio),
+    } : null);
+    const bs = bt.summary || {};
+    const backtest = bt.available ? {
+      period: bt.data ? { start: bt.data.start || null, end: bt.data.end || null, oos_start: bt.data.split_date || bt.data.oos_start || null } : null,
+      full: pickPerf(bs.full),
+      out_of_sample: pickPerf(bs.out_of_sample || bs.oos),
+    } : { available: false };
+
+    const ic = {};
+    const icRows = (((bt.factor_ic || {}).factors) || []);
+    icRows.forEach((r) => {
+      const h = (r && r.by_h && (r.by_h["5"] || r.by_h[5])) || null;
+      if (r && r.key && h) {
+        ic[r.key] = [
+          numOrNull(h.mean_ic),
+          numOrNull(h.t_stat),
+          numOrNull(h.positive_ratio == null ? null : h.positive_ratio),
+        ];
+      }
+    });
+    const f2 = d.factor_v2 || {};
+    const v2 = f2.available ? {
+      verdict: (f2.verdict && { result: f2.verdict.result || null, label: f2.verdict.label || null }) || null,
+      conclusions: asArray(f2.conclusions).slice(0, 3),
+    } : null;
+
+    const mkt = d.market || {};
+    const sec = mkt.sectors || {};
+    const market = {
+      breadth: mkt.breadth ? {
+        up_ratio: numOrNull(mkt.breadth.up_ratio),
+        median_pct: numOrNull(mkt.breadth.median_pct),
+        total: numOrNull(mkt.breadth.total),
+      } : null,
+      limit_up_count: numOrNull(mkt.limit_up_count),
+      limit_down_count: numOrNull(mkt.limit_down_count),
+      max_streak: numOrNull(mkt.max_streak),
+      amount_total_yi: numOrNull(mkt.amount_total_yi),
+      top_sectors: asArray(sec.top_rotation).slice(0, 5).map((b) => ({
+        name: b.n || null, pct_1d: numOrNull(b.p1), net_flow_1d: numOrNull(b.nf1), rotation: numOrNull(b.rot),
+      })),
+    };
+    const news = Proto && typeof Proto.newsForPrompt === "function"
+      ? Proto.newsForPrompt(d.news, { maxDates: 1, perDate: 6, summaryChars: 44 })
+      : [];
+    return {
+      as_of: meta.trade_date || null,
+      trade_date: meta.trade_date || null,
+      weights: weights,
+      factor_ic_5d: ic,
+      backtest: backtest,
+      factor_v2: v2,
+      market: market,
+      news: news,
+      constraints: {
+        allowed_types: ["factor_weight", "factor_enable", "factor_disable", "threshold"],
+        weight_min: 0,
+        weight_max: 2,
+        weight_step_max: 0.2,
+        max_proposals: 5,
+      },
+    };
   }
 
   function parseJsonText(text) {
@@ -298,6 +402,11 @@
       throw aiErr("response", "AI 响应缺少 choices/message");
     }
     const text = choices[0].message.content == null ? "" : String(choices[0].message.content);
+    // 协议：模型输出若回显完整 API Key（或疑似密钥片段），拒绝展示并提示轮换
+    if ((Proto && typeof Proto.containsSecret === "function" && Proto.containsSecret(text, s.api_key)) ||
+        (!Proto && (text.indexOf(s.api_key) >= 0 || /(?:sk-[A-Za-z0-9_\-]{20,}|github_pat_[A-Za-z0-9_]{30,})/.test(text)))) {
+      throw aiErr("key_leak", "AI 响应包含疑似 API 密钥片段，已拒绝展示；请立即到供应商控制台作废并重新生成密钥", { status: status });
+    }
     let parsed = null;
     if (o.jsonMode) parsed = parseJsonText(text);
     const u = (data && data.usage) || {};
@@ -343,6 +452,8 @@
     redact: redact,
     buildDailyReviewPayload: buildDailyReviewPayload,
     buildDailyReviewMessages: buildDailyReviewMessages,
+    buildProposalPayload: buildProposalPayload,
+    buildProposalMessages: buildProposalMessages,
     parseJsonText: parseJsonText,
     validateSummary: validateSummary,
     callChat: callChat,

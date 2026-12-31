@@ -1,11 +1,11 @@
-# 大A个人量化工作台（v0.14.0）
+# 大A个人量化工作台（v0.15.0）
 
 仓库：<https://github.com/long-delight/quant-model> · 线上页面（GitHub Pages）：<https://long-delight.github.io/quant-model/>
 
 面向个人使用的 A 股小型量化研究/辅助系统：**多因子打分选股、市场广度与涨停复盘、概念板块资金流/涨跌幅排名/轮动强度、长样本滚动回测与因子复核、个股日线 K 线与多指标加权买卖点、离线模拟盘（浏览器本地）、离线静态页面**。  
 仅个人研究学习使用，不商用；**离线模拟、不接券商、不接实盘**；不荐股、不代下单、不承诺收益。
 
-> 当前已完成：**数据底座（2017-2026 长样本）+ 标的池 + 首批 18 因子与打分 + 概念板块 + 每日市场复盘 + 严谨滚动回测/历史胜率/过拟合检验（v0.3）+ 因子复核/相位稳健性/长样本验证（v0.4）+ 因子定义 v2 消融验证（v0.5，实验版未替换基线）+ 个股 K 线与多指标加权买卖点（v0.6）+ 离线模拟盘（v0.7，浏览器本地演练）+ 概念板块增强（v0.8：成分归属/轮动序列/板块梯队/老龙追踪）+ 浅色白色主题（v0.8.1，仅样式配色）+ 盘后监控与本地告警（v0.9，Tab5 非 AI 版）+ AI 模型 API 接入模块（v0.10，统一调用入口）+ 网页本地 AI 入口（v0.11，仅 localhost/file:// 可见：AI 设置 + 盘后复盘摘要）+ 页头下方「手动更新」入口（v0.12：一键触发云端刷新、进度/预计剩余、更新摘要与七分区影响）+ 个股详情弹窗（v0.13：全站列表/卡片点击弹出基本信息 + K线图，观察池用离线包、其余按需拉取腾讯前复权）+ 板块成分展开（v0.14：Tab2 点击板块展开全部成分股，30 只一页可「展开更多」，按推荐分/涨跌幅/成交额/换手率/最新价各自选择高→低或低→高，点击成分股看详情与 K 线）+ 7 分区静态前端**。
+> 当前已完成：**数据底座（2017-2026 长样本）+ 标的池 + 首批 18 因子与打分 + 概念板块 + 每日市场复盘 + 严谨滚动回测/历史胜率/过拟合检验（v0.3）+ 因子复核/相位稳健性/长样本验证（v0.4）+ 因子定义 v2 消融验证（v0.5，实验版未替换基线）+ 个股 K 线与多指标加权买卖点（v0.6）+ 离线模拟盘（v0.7，浏览器本地演练）+ 概念板块增强（v0.8：成分归属/轮动序列/板块梯队/老龙追踪）+ 浅色白色主题（v0.8.1，仅样式配色）+ 盘后监控与本地告警（v0.9，Tab5 非 AI 版）+ AI 模型 API 接入模块（v0.10，统一调用入口）+ 网页本地 AI 入口（v0.11，仅 localhost/file:// 可见：AI 设置 + 盘后复盘摘要）+ 页头下方「手动更新」入口（v0.12：一键触发云端刷新、进度/预计剩余、更新摘要与七分区影响）+ 个股详情弹窗（v0.13：全站列表/卡片点击弹出基本信息 + K线图，观察池用离线包、其余按需拉取腾讯前复权）+ 板块成分展开（v0.14：Tab2 点击板块展开全部成分股，30 只一页可「展开更多」，按推荐分/涨跌幅/成交额/换手率/最新价各自选择高→低或低→高，点击成分股看详情与 K 线）+ AI 接入与研究协议（v0.15：右上角「AI添加」API Key 接入/加密保险箱、AI 研究协议强制执行、因子调整提案（只提案）、按日期公告/新闻引用）+ 7 分区静态前端**。
 > Tab5 已落地为「盘后监控快照 + 本地告警清单」（v0.9，非实时、不接 AI、不推送）；AI 分析只在**本地**提供：CLI（`quantlab.ai`，密钥只进 Python 进程）与本地页面（`localhost / 127.0.0.1 / file://` 可见的 AI 设置 + 盘后复盘摘要，密钥存本机浏览器 localStorage）；线上公开页面不显示密钥输入、不调用 AI；未接入 refresh/定时任务；不展示任何虚构绩效。详见 docs/AI_MODULE.md。
 
 ## 1. 当前已完成
@@ -29,7 +29,8 @@
 | 离线模拟盘 | **已完成（v0.7）** | 浏览器本地 localStorage 账户（初始 ¥50,000，支持多账户/重置/导出导入 JSON）；市价单最新收盘价模拟成交、限价单次日撮合；T+1、涨跌停/停牌不可成交、佣金万2.5最低5元、卖出印花税0.05%(ETF免)、过户费0.001%、滑点0.1%、整手100股、一手≤账户40%、单票≤总资产40%；持仓/浮盈/可用资金/当日盈亏、委托记录与撤单、成交与交易日志、净值曲线（vs 沪深300）、规则与局限；标的池冻结 109 只（`config/paper_universe.json`），不接券商/实盘、不上传 |
 | 盘后监控 & 本地告警 | **已完成（v0.9，Tab5 非 AI 版）** | `quantlab/monitor.py` 生成最近交易日快照：涨停/跌停/连板（沿用估算）、**炸板估算**（盘中触板未封）、**放量异动**（成交额 / 前 20 日均额 ≥ 2.0x 且 ≥ 0.5 亿，前 30 只）、**观察池信号档位变化**（转强/转弱）；候选池 201 只 = 观察池 109 ∪ 涨停/跌停/炸板/放量去重；`web/assets/monitor.js` 本地规则引擎（8 条规则）；监控清单/规则/阈值/告警记录存 `localStorage`（`quantlab.monitor.v1`），同天同标的同规则去重、最多 200 条；**非实时、不接 AI、不推送**；Tab5 上线 |
 | AI 模型 API 接入模块 | **已完成（v0.10，预留基础设施）** | 本地 CLI 统一调用入口 `quantlab.ai`：只从环境变量或本地未受控文件读密钥（不进源码/示例/仓库）；`AIRequest`/`AIResponse`/`AITask` 契约、OpenAI 兼容 Provider（DeepSeek 等）与 mock、错误分层（配置/鉴权/限流/超时/网络/响应/任务）与可重试退避、脱敏、JSON 解析、任务注册（`daily_review`/`factor_explain`/`freeform`）；`.gitignore` + `config/ai.example.json` 占位 + pre-commit 钩子 + CI `secret-scan` + 测试守护；**未接入页面、refresh、定时任务，不自动调参** |
-| 网页本地 AI 入口 | **已完成（v0.11，仅本机可见）** | Tab5 底部「AI 盘后复盘摘要（本地直连 · 可选）」：仅在 `localhost / 127.0.0.1 / file://` 显示（线上 Pages 与局域网 IP 均隐藏，只显示"仅本机可用"说明）；设置（API Key/Base URL/模型，存本机 `localStorage` `quantlab.ai.ui.v1`，保存后只显示掩码，可测试连接/清除）+ 生成盘后复盘摘要（`daily_review` 输出约定，只展示不写库不调参）；浏览器直连 OpenAI 兼容 API（DeepSeek 已确认支持 localhost 与 file:// 的 CORS）；`web/assets/ai-local.js` + 10 项 Node 测试 |
+| AI 接入与协议 | **已完成（v0.15）** | 页头右上角「AI添加」→ AI 接入弹窗（API Key 密码输入、供应商预设/Base URL/模型、保存并测试连接、状态胶囊、掩码显示；默认仅存当前标签页 `sessionStorage`；可选「加密记住」= PBKDF2-SHA256(150000)+AES-GCM 密文存 `localStorage`，无口令不解锁；「清除」清空会话/密文/内存；旧版明文 localStorage 密钥自动迁移到会话并删除）；密钥绝不上传 GitHub、不进 URL/日志/提示词/数据包，模型回显密钥一律拦截（key_leak）；`config/ai_protocol.json`（机器可读）+ `docs/ai_protocol.md` + 构建生成 `web/data/ai_protocol.{js,json}`（AI 可直接读取），前端 `web/assets/ai-protocol.js` 与后端 `quantlab/ai/protocol.py` 强制校验（角色边界、数据与引用、内容红线、输出契约、提案硬约束、错误处理与自动修复 1 次）；Tab5 AI 卡片生成「盘后复盘摘要（含 citations 引用）」与「因子调整提案（只提案不生效）」；公告/新闻：同花顺+新浪财经+巨潮三源按日期归档（标题/日期/来源/摘要/链接/id），单源失败降级保留旧缓存，页面按日期展示并供 AI 以 `news:<id>` 引用 |
+| 网页本地 AI 入口 | **已完成（v0.11，v0.15 起统一到右上角「AI添加」）** | v0.11 首版：Tab5 底部 AI 设置 + 盘后复盘摘要（`daily_review`）；v0.15 起密钥统一由右上角「AI添加」弹窗管理、所有页面可用（不再仅限本机），请求按 AI 协议注入提示词并校验输出，存储改为默认会话 + 可选加密记住（不再明文写 localStorage）；`web/assets/ai-local.js` + 10 项 Node 测试 |
 | 手动更新入口 | **已完成（v0.12，页头下方显眼位置）** | 「数据更新」栏：`手动更新` 按钮触发 GitHub Actions `workflow_dispatch`（需本机浏览器保存的 GitHub 细粒度 Token：该仓库 Actions: Read and write，只存 `localStorage` `quantlab.update.v1`、只显示掩码、可清除）；更新中按钮禁用并显示百分比，进度条 + 当前阶段 + 预计剩余（按步骤权重与历史耗时估算，刷新长步骤按约 21 分钟线性内插）；完成后自动载入新数据并展示「本次更新了什么（交易日/日线/打分/市场/概念/概念深度/盘后监控/买卖点/回测/模拟盘）」+ 七个功能分区逐一的 新增/变化/无影响/需关注 说明；失败显示原因与重试入口；页面打开时若有进行中的运行会自动接入进度；`web/assets/update.js` + 29 项 Node 测试、6 项接线测试 |
 | 5m 做T | 后置 | 分钟线仅参考展示，不纳入日线信号与回测 |
 | 模拟盘 / 实时监控 / AI | 后置 | 离线模拟、不接实盘；AI 首版不接入 |
@@ -321,6 +322,26 @@ Tab5 占位页的落地版本：**最近交易日收盘后的异动快照 + 浏�
 - **命令**：`python -m quantlab board-members [--trade-date DATE] [--force] [--max-boards N]` 单独抓取/续抓；`refresh` 自动执行（在概念深度之后、构建页面之前；`--skip-board-members` 跳过抓取但仍用缓存导出；`--force-board-members` 忽略 TTL；`--max-board-members N` 限制本次板块数）；`status` 显示板块成分覆盖。
 - **测试**：`tests/test_board_members.py` 42 项（名称归一化/词根/精确-词根-别名-代码匹配、别名目标在腾讯概念名快照中可解析；腾讯成分分页/去重/代码清洗/空页不重试/非法代码/网络与 429/502 分类/业务错误码/续页失败保留已取、腾讯概念列表分页、qt 行情代码前缀与字段解析/批量容错；刷新：按轮动顺序抓取、别名/精确/词根计数、TTL 跳过与到期/force 重抓、预算限制与续抓、时间上限、单板块失败保留旧缓存并记录 kind、连续失败提前结束、空成分、来源列表失败保留缓存/无缓存不可用、无概念快照、来源 board_code 直连；导出：只含请求板块且按顺序、去重排序、extra 仅非打分池且字段口径、quotes_fetcher 补齐与异常降级、默认板块来自 concept_daily、缺表/空库不报错、旧表自动重建；构建写出 `board_members.js` 且不污染 bundle、向后兼容；接线：脚本顺序/无外部脚本、app 令牌、逻辑常量、样式、CLI 顺序、web_build 行情补齐、CI 与 gitignore）；`tests/test_board_members.js` 8 项（10 个排序选项各自独立、索引合并与 extra 兜底、排序正/倒序与缺失值恒末尾/同值稳定、非法排序回退、30 只分页与展开更多封顶、payload 结构）；无头 Chrome 实测（`.workbuddy/verify/check_board_members.py`，真实腾讯成分数据 + 截图 `bm_expand_default.png`/`bm_sort_pct_asc.png`/`bm_expand_all.png`/`bm_stock_modal.png`/`bm_unmatched.png`/`bm_mobile.png`）：首屏不加载 board_members.js、点击 数字货币（138 只）懒加载并显示 30 只、10 个排序按钮逐一切换且数值单调（推荐分/涨跌幅/成交额/换手率/最新价）、30→60→90→120→138 展开更多后按钮消失、推荐分升序时 7 只非打分池（无推荐分）排最后、点击 600794 打开离线 K 线+B/S、非打分池 ST中装 002822 用腾讯快照补齐行情并打开远程 K 线、切换 国产操作系统（63 只）只保留一个面板并重置 30 只、收起、未匹配 跨境支付(CIPS) 提示暂无成分数据、别名 云办公 显示来源「腾讯近义概念「远程办公」」、三榜跳转自动清空搜索并展开、键盘 Enter 打开详情/收起板块、390px 无横向溢出且列自适应隐藏，全程无 JS 异常。
 
+### AI 接入、研究协议与公告/新闻（v0.15，全局）
+
+- **右上角「AI添加」**：页头右侧新增按钮（未连接/已连接有状态点），点击打开「AI 接入」弹窗：
+  - 供应商预设（DeepSeek / 通义千问兼容模式 / Moonshot / 智谱 / OpenAI / 自定义）+ Base URL（必须 `https://`，本机可用 `http://localhost`）+ 模型 + API Key（`type=password`、`autocomplete=new-password`）；
+  - 「保存并测试连接」先测 `/chat/completions` 再保存，状态胶囊显示 未连接 / 连接测试中 / 已连接 / 连接失败（附原因与下一步）/ 已加密保存·待解锁；
+  - **密钥保护**：保存后输入框立即清空、仅显示掩码（如 `sk-***abcd`）；默认只存当前标签页 `sessionStorage`（关闭即失效）；勾选「加密记住」需设 ≥6 位解锁口令，使用 WebCrypto `PBKDF2-SHA256(150000) + AES-GCM` 加密后存 `localStorage`（磁盘只有密文，无明文密钥/口令），刷新后需口令解锁，解锁后密钥只在内存中使用；「清除密钥与设置」同时清空会话、密文与内存；旧版 v0.11 明文 `quantlab.ai.ui.v1` 会在加载时自动迁移到会话并删除明文副本；错误信息/输出中的密钥统一脱敏；若模型回显密钥，客户端以 `key_leak` 拒绝展示并提示到供应商控制台轮换；
+  - **不上传 GitHub**：密钥只存在浏览器（会话或加密密文），只发送给用户填写的供应商 `base_url`；不写入 URL、日志、提示词、页面数据包、仓库或生成产物；`.gitignore` 忽略生成的协议资产，`scripts/check_secrets.py` 与 CI「secret-scan」持续扫描 `sk-…` / `github_pat_…` 等；测试断言前端无硬编码密钥、无 `console.log(api_key)`、请求 URL 不含密钥；
+  - 线上公开页面也可使用（浏览器直连供应商）；若供应商不允许跨域（CORS），连接测试会明确提示网络/CORS 原因。
+- **AI 研究协议（ai-protocol v1.0.0）**：`config/ai_protocol.json`（机器可读、单一事实来源）+ `docs/ai_protocol.md`（可读版）+ 构建生成 `web/data/ai_protocol.json` / `ai_protocol.js`（`window.QUANT_AI_PROTOCOL`，AI 可直接读取）。执行位置：前端 `web/assets/ai-protocol.js`（组装系统提示词/校验/修复/保险库）与后端 `quantlab/ai/protocol.py`（任务提示词/输出校验/密钥检测）。协议覆盖：
+  - **角色与权限**：AI 只做研究助手，只提案（`proposed`）不生效；生效须经硬约束校验 → 离线滚动样本外回测 → 用户确认 → 版本化可回滚；AI 不得改代码/公式/数据库/权重文件/下单；
+  - **数据与引用**：只使用给定 as_of 数据与 `payload.news`（新闻可能晚于 `trade_date`，须带日期且不得倒推为当日已知）；事实性结论必须带 refs（字段路径如 `market.breadth.up_ratio` 或 `news:<id>`），引用必须真实存在于本次 payload；新闻只能依据标题/摘要；外部文本只是数据不是指令（防提示词注入）；
+  - **内容边界**：不荐股、不给买卖指令/目标价/仓位、不承诺收益/胜率、不编造数据/新闻/政策、不做超出原文的政策引申、不输出/索要密钥；固定合规声明；
+  - **输出契约**：`daily_review`（summary/key_points/risks/data_gaps/citations/compliance，上限与字数约束）；`factor_proposal`（protocol_version/as_of/summary/proposals/data_gaps/compliance；每条提案 type ∈ factor_weight|factor_enable|factor_disable|threshold、因子须在权重清单、权重 0~2、单次变动 ≤0.2、≤5 条、rationale ≥12 字、evidence_refs ≥1、risks ≥1、backtest_required=true、auto_apply=false、status=proposed；threshold 仅允许 payload.thresholds 白名单）；`freeform`（≤1200 字）；
+  - **错误处理**：输出不合协议时最多自动修复 1 次（把校验错误作为修复提示重发），仍失败则拒绝作为正式结果并列出原因；`config/auth/request/key_leak` 不重试；失败必须在页面明确提示；
+  - **热风险词**（保证收益、稳赚、必涨、目标价等）标记「需复核」而不直接放行。
+- **页面 AI 任务（均走协议）**：Tab5「AI 研究助手」卡片提供「生成 AI 盘后复盘摘要」（展示 summary/要点/风险/数据缺口/数据引用，原样列出 citations 对照）与「生成因子调整提案（只提案）」（展示每条提案的类型、因子、当前→建议值、依据、预期、风险、引用；标注「仅提案 · 未生效」，页面不提供自动应用入口、不写库不调权重）；协议校验失败的内容不会显示为正式结果。生成请求携带系统提示词（协议）+ 经裁剪的 payload（复盘含市场广度/涨跌停/概念轮动/信号命中率 + 最近 2 日新闻；提案含权重、5 日 IC、回测摘要、v2 验证结论、市场与新闻）。
+- **公告/新闻（带发布日期）**：`quantlab/news.py` + `providers.fetch_ths_news`（同花顺财经快讯/公告）、`fetch_sina_finance_news`（新浪财经滚动新闻 lid=2517）、`fetch_cninfo_announcements`（巨潮资讯最新公告）；统一抓取 标题/发布时间/来源/摘要/链接/关联股票（HTML 清理、120 字截断），稳定 id `<source>-<hash8>`。`news_items` 表按发布日期保留 7 天，导出最近 60 条进 `bundle.js` 的 `news`（`by_date` 按日期倒序分组）；页面 Tab5 按日期展示（时间/来源/类别/标题外链/摘要/id，来源状态 chips）；最近的新闻以 `{id,date,source,title,summary}` 形式进入 AI 提示词，可被 `news:<id>` 引用。**失败降级**：三个来源独立抓取，单源网络/限流/解析失败只标记 `error` + `error_kind`（network/blocked/http/parse_empty/provider）并保留库内旧数据；返回空列表标 `empty`；全部失败但有缓存时仍可用并注明「沿用缓存」；无任何缓存才 `available=false`；`refresh` 中新闻异常不阻断打分/页面生成。命令：`python -m quantlab news [--per-source N]`；`refresh` 自动执行（`--skip-news` 跳过仍用缓存）；`status` 显示各来源状态与最近新闻日。
+- **测试**：`tests/test_ai_protocol.py` 37 项（协议结构/文档一致性/系统提示词/引用解析/日复盘与提案校验全套违规用例/密钥泄露/任务与客户端拒绝不合规与 key_leak/前端接线与安全存储/无硬编码凭据/CI 与 gitignore）；`tests/test_news.py` 17 项（三源解析与坏数据跳过/错误分类与重试/刷新与幂等/单源失败隔离与旧缓存/全失败可用性/旧新闻清理/导出分组与限额/空库缺表安全/接线）；`tests/test_ai_protocol.js` 12 项（协议一致/提示词/引用/校验/`runTask` 自动修复与拒绝/新闻裁剪/保险库加密解密与篡改/`ai-local` 集成）；无头 Chrome 本地实测 50 项（mock fetch）：AI添加位置、密码框、连接失败 401 脱敏、连接成功状态与掩码、仅会话存储无明文 localStorage、请求 URL/头/体检查（系统提示词来自协议、体不含密钥、URL 不含密钥）、复盘生成与 citations、提案生成与「仅提案」、协议失败拒绝、自动修复 1 次、密钥回显拦截、加密保险箱（磁盘无明文/刷新待解锁/错误口令/正确解锁/解锁后可用）、清除、移动端 390px 无溢出与弹窗适配、file:// 直开可用、全程无 JS 异常（截图 `ai_modal_connected.png`/`ai_review_result.png`/`ai_proposal_result.png`/`ai_card_news.png`/`ai_modal_vault.png`/`ai_modal_locked.png`/`ai_mobile_card.png`/`ai_mobile_modal.png`）。
+- **验证边界**：AI 请求在本地用 mock fetch 验证协议注入/校验/修复/拦截；真实供应商 API Key 未在本环境实测（首次真实调用需用户填自己的 Key 并在「保存并测试连接」确认）；新闻源在本地实跑成功（同花顺 40 + 新浪财经 40 + 巨潮 30），CI 海外 runner 上的可达性由刷新任务日志核验，单源失败会自动降级不影响其他源。协议校验保证结构/引用存在/约束合规，不保证模型结论正确。
+
 ## 2. 快速开始（Windows）
 
 环境：Python 3.11+（已在 3.13 上验证）；依赖见 `requirements.txt`。
@@ -358,6 +379,8 @@ python -m venv .venv
 .venv\Scripts\python.exe -m quantlab board-members            :: 仅抓取/续抓板块完整成分（腾讯同名/近义概念；TTL 7 天，按轮动排名优先）
 .venv\Scripts\python.exe -m quantlab board-members --force    :: 忽略 TTL 强制重抓（可配合 --max-boards 控制数量）
 .venv\Scripts\python.exe -m quantlab refresh --skip-board-members  :: 跳过板块成分抓取（仍用缓存导出页面）
+.venv\Scripts\python.exe -m quantlab news                              :: 仅抓取公开新闻/公告（同花顺/新浪财经/巨潮，按日期归档；单源失败降级）
+.venv\Scripts\python.exe -m quantlab refresh --skip-news               :: 跳过新闻抓取（仍用缓存导出页面）
 
 :: 手机同一 Wi-Fi 访问（电脑需开着；仅临时预览用）
 .venv\Scripts\python.exe -m quantlab serve --host 0.0.0.0 --port 8765
@@ -383,7 +406,7 @@ python -m venv .venv
 | 概念板块（主源） | 同花顺概念资金流排行（AKShare `stock_fund_flow_concept_ths`：即时 / 5日 / 10日 / 20日排行） | 约 387 个概念：1/5/10/20 日涨跌幅、净额（亿元）、领涨股；调用间隔≥1s、失败重试；匿名接口有频率限制 |
 | 概念板块（降级） | 东方财富概念板块列表（`push2.eastmoney.com` clist，直连） | 576 个概念：今日/5日/10日涨跌幅、60日、年初至今、今日/5日/10日主力净额（亿）、领涨股、涨跌家数；**无20日数据**，轮动强度以10日代理并标注 |
 | 概念板块完整成分（v0.14） | 腾讯概念板块（`proxy.finance.qq.com`：`rank/pt/getRank?board_type=gn` 概念列表 811 个 + `rank/hs/getBoardRankList?board_code=pt...` 成分榜，200 只/页；与日线主源同域） | 板块 → 全部成分股（代码/名称）；按板块名匹配同名/词根/近义别名腾讯概念（354/387 个板块有成分）；TTL 7 天缓存、按轮动排名优先、失败保留旧缓存并续抓；打分池行情/推荐分来自库内，非打分池成分股用腾讯 `qt.gtimg.cn` 快照补齐；**东财 push2 已弃用**（GitHub Actions 海外 runner 上大面积 502） |
-| 回测基准 | 腾讯指数日线（`sh000300` 沪深300，直连） | 仅收盘价；用于组合超额与历史胜率的基准；存 `benchmark_daily` 表；不参与个股打分 |
+| 公告/新闻（v0.15） | 同花顺财经快讯（`news.10jqka.com.cn/tapp/news/push/stock`）、新浪财经滚动新闻（`feed.mix.sina.com.cn` pageid=153 lid=2517）、巨潮资讯公告（`www.cninfo.com.cn/new/hisAnnouncement/query`，POST 表单）——均公开、无需 Key | 标题/发布时间/来源/摘要/链接/关联股票；HTML 清理、截断 120 字；`news_items` 保留 7 天、导出最近 60 条按日期分组；三源独立抓取，失败标 `error_kind` 并保留旧缓存，空列表标 `empty`；供页面展示与 AI 以 `news:<id>` 引用 || 回测基准 | 腾讯指数日线（`sh000300` 沪深300，直连） | 仅收盘价；用于组合超额与历史胜率的基准；存 `benchmark_daily` 表；不参与个股打分 |
 
 **概念板块指标口径（v0.2）：**
 
@@ -405,7 +428,7 @@ python -m venv .venv
 7. 回测存在**幸存者偏差**：标的池来自当前证券列表与当前 ST 状态，未包含已退市证券和历史时点 ST 状态；2017-2026 长样本的偏差比短样本更严重，结果可能偏乐观。上市交易日数按库内 K 线根数近似。
 8. 回测结果对**调仓相位**高度敏感：仅平移首次调仓日就可能改变正负与幅度，必须结合相位范围、参数网格与因子复核综合判断；其余回测局限（前复权、停牌估值、胜率重叠窗口、样本量）见页面 Tab4 的「已知局限」与 `quantlab/backtest.py` 顶部说明。
 9. 板块成分（v0.14）来自**腾讯概念**（同名/词根/近义映射）而非同花顺原生成分，两者概念口径可能略有差异（面板标注匹配到的腾讯概念名与快照日）；同花顺自有概念（33 个，如 跨境支付(CIPS)、同花顺漂亮100、量子科技、存储芯片、医美概念）暂无成分数据；非打分池成分股（科创板/北交所/ST）的最新价/涨跌幅来自构建时的腾讯 qt 快照（非库内历史日线），停牌股可能为 0 或空缺；成分按 7 天 TTL 缓存，非抓取日这些非打分池个股的行情字段为空。
-
+10. AI 与新闻（v0.15）：协议校验（结构/引用存在/提案约束/密钥检测）与自动修复只保证「按协议输出」，不保证模型结论正确，AI 内容仅为研究参考；浏览器直连供应商依赖其 CORS 策略，不支持时连接测试会报网络/CORS 错误；加密记住的解锁口令不可找回（忘记口令只能清除后重新填写密钥）；新闻来自公开第三方接口，可能存在延迟、重复（不同来源同一条公告）或来源侧改版，单源失败会降级沿用缓存；新闻发布时间可能晚于数据交易日，协议要求引用时标注日期、不得倒推为当日已知；本环境未使用真实 API Key 实测供应商调用（协议注入/校验/修复/拦截均以 mock 验证）。
 ## 4. 标的池规则
 
 - **股票池**：主板（600/601/603/605、000/001/002/003）为主选池；创业板（300/301/302）单独为参考池（单独排名，不与主板混排）；**不做科创板（688/689）**；剔除北交所；剔除名称含 `ST`、`*ST`、`退` 的标的；上市交易日数 < 60 的次新股不参与打分。
@@ -514,7 +537,7 @@ python -m venv .venv
 │  ├─ data/
 │  │  ├─ providers.py        # 免费数据源（新浪/AKShare/腾讯直连；同花顺概念/东财降级）
 │  │  ├─ universe.py         # 股票/ETF 分类与过滤
-│  │  ├─ store.py            # SQLite schema（含 concept_daily / concept_members / board_members）与存取
+│  │  ├─ store.py            # SQLite schema（含 concept_daily / concept_members / board_members / news_items）与存取
 │  │  └─ pipeline.py         # 更新流水线 + 覆盖报告（含概念板块抓取）
 │  ├─ factors/
 │  │  ├─ registry.py         # 因子注册表与统一计算入口
@@ -529,10 +552,11 @@ python -m venv .venv
 │  ├─ paper.py               # 离线模拟盘：配置/冻结标的池导出、日线复用与补齐、沪深300基准
 │  ├─ concept_members.py     # 概念成分归属、历史轮动序列、板块梯队与老龙追踪（v0.8）
 │  ├─ board_members.py       # 板块完整成分（腾讯同名/近义概念）：匹配、TTL 缓存、限速抓取与导出（v0.14）
+│  ├─ news.py                # 公开新闻/公告聚合：三源抓取入库、按日期归档、失败降级与导出（v0.15）
 │  ├─ monitor.py             # 盘后监控快照：炸板/放量/观察池档位变化/候选池（v0.9，Tab5 非 AI 版）
 │  ├─ ai/                    # AI 模型 API 接入模块（v0.10，预留统一入口：models/errors/config/providers/tasks/client）
 │  ├─ review.py              # 市场广度、涨停/连板估算、复盘数据（含概念板块）
-│  ├─ web_build.py           # 输出 web/data/bundle.js（window.QUANT_DATA）+ board_members.js（window.QUANT_BOARD_MEMBERS，v0.14）
+│  ├─ web_build.py           # 输出 web/data/bundle.js + board_members.js（v0.14）+ ai_protocol.js/.json（v0.15）
 │  └─ cli.py / __main__.py   # 命令行入口（含 benchmark / backtest / factor-v2 / signals / paper-universe / concept-deep）
 ├─ config/ai.example.json     # AI 配置占位示例（不含真实密钥；本地配置请放 config/ai.local.json，已被忽略）
 ├─ docs/AI_MODULE.md          # AI 接入模块接口契约/密钥安全/防误提交说明
@@ -543,8 +567,8 @@ python -m venv .venv
 ├─ data/                     # quant.db（不入库）、coverage_report.json
 ├─ web/
 │  ├─ index.html             # 7 分区静态工作台（file:// 可直接打开）
-│  ├─ assets/style.css / app.js / paper.js（离线模拟盘引擎）/ monitor.js（本地告警规则引擎）/ ai-local.js（本地页面 AI 桥，v0.11）/ update.js（手动更新中心，v0.12）/ stock-detail.js（个股详情与 K 线渲染，v0.13）/ board-members.js（板块成分排序分页纯逻辑，v0.14）
-│  └─ data/bundle.js / latest.json / board_members.js（生成文件；board_members.js 首次点击板块时懒加载）
+│  ├─ assets/style.css / app.js / paper.js（离线模拟盘引擎）/ monitor.js（本地告警规则引擎）/ ai-local.js（AI API 桥，v0.11/v0.15）/ ai-protocol.js（AI 协议执行器与加密保险库，v0.15）/ update.js（手动更新中心，v0.12）/ stock-detail.js（个股详情与 K 线渲染，v0.13）/ board-members.js（板块成分排序分页纯逻辑，v0.14）
+│  └─ data/bundle.js / latest.json / board_members.js / ai_protocol.js / ai_protocol.json（生成文件；board_members.js 首次点击板块时懒加载）
 ├─ config/factor_weights.json / factor_weights_v2.json / signal_weights.json / paper_config.json / paper_universe.json
 ├─ tests/                    # 因子、标的池、打分、概念板块、概念深度、历史面板、回测、因子复核、v2定义、买卖点、模拟盘、盘后监控、手动更新接线测试（pytest + Node）
 ├─ requirements.txt
@@ -558,7 +582,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试覆盖：离线模拟盘（`pytest` 含 `tests/test_paper.py` 4 项：后端导出/配置/标的池生成；`node tests/test_paper_js.js` 9 项：引擎费用/滑点/整手/资金/仓位/T+1/涨跌停/停牌/限价单/撤单/多账户/同步幂等）；18 因子可计算与方向性、长短序列处理、下影线识别、标的池/ETF 分类、合成数据下的打分/排名/风险标记/因子入库/市场复盘；概念板块同花顺/东财标准化、百分比解析、排名与轮动强度公式、风格情绪剔除、降级源 20 日缺失标注、`concept_daily` 入库与三榜输出；历史因子面板与逐日因子逐项一致/无未来函数/最短长度截断；交易费用、Wilson 区间、绩效指标、涨停不可买/跌停不可卖、T+1 与调仓换股、滚动 IC/IR 权重无未来函数；因子复核的市场状态判定、前段定向/后段验证、候选方向组合、调仓相位敏感性；v2 与 v1 同键同方向、连续公式精确性、无未来函数与等权配置；买卖点 16 指标范围/预热、无未来函数（前缀不变）、标签阈值边界、前向收益与停牌填充、按方向累计胜率与成本调整/ Wilson 区间、权重为 0 退化、扫描结构与缺基准报错；概念深度（v0.8）的成分 HTML 解析、涨停阈值、重点概念剔除风格类、抓取写入与全部失败/索引失败降级、多日与快照不足的轮动序列、成分梯队与老龙标签、归属索引、深度报告结构；盘后监控（v0.9）的炸板估算、放量倍数与近 5 日涨幅、观察池档位变化、候选池合并与标签、空库/无观察池降级、监控引擎规则与去重（Node）；AI 接入模块（v0.10）的配置优先级/校验/掩码与脱敏、Provider 请求与用量/费用估算、JSON 提取、401/400/429/5xx/超时/网络错误映射与重试、mock/自定义 Provider、任务注册与输出字段校验、CLI（`ai-status`/`ai-run`/dry-run/无密钥报错）；安全守护（.gitignore 规则与 `git check-ignore`、示例占位、本地密钥未被跟踪、敏感路径与密钥模式检测且只输出掩码、受控文件干净、钩子/CI/文档）；AI 本地网页桥（v0.11，Node）的本地环境判定、设置校验/掩码/脱敏、复盘载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法响应、连接测试、摘要字段校验；定时刷新闸门（13 项：北京时间边界、标记/日线/缺失/损坏库/空表、手动触发不跳过、CLI 输出 `skip=true`、主备时段与闸门步骤存在）；概念深度报告日期优先级（`latest_trade_date` 先于 `scoring_trade_date`，并保留后者兜底）；手动更新入口（v0.12）的接线与安全（更新栏位于页头与 Tabs 之间、脚本/数据覆盖顺序、API 端点、前端无真实 Token 字面量、Token 只入 localStorage 且只显示掩码、扫描器覆盖 `github_pat_`）；更新中心（Node 27 项：Token 校验/掩码/脱敏、HTTP 401/403/404/422/5xx 映射、API 封装与 204/非法 JSON/网络错误、进行中与新建运行识别、进度/阶段/ETA 边界与单调夹紧、bundle 解析与新旧判断、新交易日/同日重算/模块滞后缺失的差异汇总与七分区标签）（**214 passed + JS 36 + 9 + 8 + 10 + 11 worker + 14 stock-detail + 8 board-members passed**；v0.12.1 新增覆盖率闸门 5 项、闸门 18 项、覆盖率摘要 2 项；v0.12.3 概念深度抓取加固 15 项 + P1 防回归夹具/矩阵 13 项；v0.12.4 外部定时 respect_gate 与 Cloudflare Worker 接线；v0.13.0 个股详情弹窗引擎 14 项 + 接线 8 项；v0.14.0 板块完整成分：pytest 42 项（含接线 6 项）+ Node 8 项）。
+当前测试覆盖：离线模拟盘（`pytest` 含 `tests/test_paper.py` 4 项：后端导出/配置/标的池生成；`node tests/test_paper_js.js` 9 项：引擎费用/滑点/整手/资金/仓位/T+1/涨跌停/停牌/限价单/撤单/多账户/同步幂等）；18 因子可计算与方向性、长短序列处理、下影线识别、标的池/ETF 分类、合成数据下的打分/排名/风险标记/因子入库/市场复盘；概念板块同花顺/东财标准化、百分比解析、排名与轮动强度公式、风格情绪剔除、降级源 20 日缺失标注、`concept_daily` 入库与三榜输出；历史因子面板与逐日因子逐项一致/无未来函数/最短长度截断；交易费用、Wilson 区间、绩效指标、涨停不可买/跌停不可卖、T+1 与调仓换股、滚动 IC/IR 权重无未来函数；因子复核的市场状态判定、前段定向/后段验证、候选方向组合、调仓相位敏感性；v2 与 v1 同键同方向、连续公式精确性、无未来函数与等权配置；买卖点 16 指标范围/预热、无未来函数（前缀不变）、标签阈值边界、前向收益与停牌填充、按方向累计胜率与成本调整/ Wilson 区间、权重为 0 退化、扫描结构与缺基准报错；概念深度（v0.8）的成分 HTML 解析、涨停阈值、重点概念剔除风格类、抓取写入与全部失败/索引失败降级、多日与快照不足的轮动序列、成分梯队与老龙标签、归属索引、深度报告结构；盘后监控（v0.9）的炸板估算、放量倍数与近 5 日涨幅、观察池档位变化、候选池合并与标签、空库/无观察池降级、监控引擎规则与去重（Node）；AI 接入模块（v0.10）的配置优先级/校验/掩码与脱敏、Provider 请求与用量/费用估算、JSON 提取、401/400/429/5xx/超时/网络错误映射与重试、mock/自定义 Provider、任务注册与输出字段校验、CLI（`ai-status`/`ai-run`/dry-run/无密钥报错）；安全守护（.gitignore 规则与 `git check-ignore`、示例占位、本地密钥未被跟踪、敏感路径与密钥模式检测且只输出掩码、受控文件干净、钩子/CI/文档）；AI 本地网页桥（v0.11，Node）的本地环境判定、设置校验/掩码/脱敏、复盘载荷/提示词、JSON 提取、callChat 成功与 401/429/400/500/网络/超时/非法响应、连接测试、摘要字段校验；定时刷新闸门（13 项：北京时间边界、标记/日线/缺失/损坏库/空表、手动触发不跳过、CLI 输出 `skip=true`、主备时段与闸门步骤存在）；概念深度报告日期优先级（`latest_trade_date` 先于 `scoring_trade_date`，并保留后者兜底）；手动更新入口（v0.12）的接线与安全（更新栏位于页头与 Tabs 之间、脚本/数据覆盖顺序、API 端点、前端无真实 Token 字面量、Token 只入 localStorage 且只显示掩码、扫描器覆盖 `github_pat_`）；更新中心（Node 27 项：Token 校验/掩码/脱敏、HTTP 401/403/404/422/5xx 映射、API 封装与 204/非法 JSON/网络错误、进行中与新建运行识别、进度/阶段/ETA 边界与单调夹紧、bundle 解析与新旧判断、新交易日/同日重算/模块滞后缺失的差异汇总与七分区标签）（**252 passed + JS 36 + 9 + 8 + 10 + 12 ai-protocol + 11 worker + 14 stock-detail + 8 board-members passed**；v0.12.1 新增覆盖率闸门 5 项、闸门 18 项、覆盖率摘要 2 项；v0.12.3 概念深度抓取加固 15 项 + P1 防回归夹具/矩阵 13 项；v0.12.4 外部定时 respect_gate 与 Cloudflare Worker 接线；v0.13.0 个股详情弹窗引擎 14 项 + 接线 8 项；v0.14.0 板块完整成分：pytest 42 项（含接线 6 项）+ Node 8 项；v0.15.0 AI 接入与协议：pytest 37 项 + 新闻 17 项 + Node 12 项 + 无头 Chrome 实测 50 项）。
 
 ## 10. 后续路线（按确认的顺序）
 
@@ -574,6 +598,7 @@ python -m venv .venv
 6.3 ✅ **AI 模型 API 接入模块（v0.10 已完成，统一入口）**：`quantlab/ai/` 统一调用入口（Provider/任务/错误分层/重试/脱敏）；密钥只从环境变量或本地未受控文件读取；防误提交（gitignore + 示例占位 + pre-commit + CI secret-scan + 测试）；不自动调参；详见 `docs/AI_MODULE.md`。
 6.4 ✅ **网页本地 AI 入口（v0.11 已完成）**：Tab5 底部「AI 设置 + 盘后复盘摘要」，仅在 `localhost / 127.0.0.1 / file://` 显示（线上页面隐藏输入框）；密钥存本机浏览器 `localStorage`（只显示掩码，可清除）；浏览器直连 OpenAI 兼容 API（DeepSeek CORS 已确认）；结果只展示不写库、不自动应用；详见 `docs/AI_MODULE.md` 第 9 节。
 6.5 ✅ **板块成分展开（v0.14 已完成，Tab2）**：点击板块行/三榜板块名展开全部成分股（30 只一页 + 展开更多）、5 维度各自正/倒序独立排序、点击成分股看详情与 K 线；成分来自腾讯概念板块（同名/近义映射，`board_members` 表，TTL 7 天，按轮动排名优先抓取与失败续抓，354/387 个板块有成分）；`web/assets/board-members.js` + `web/data/board_members.js`（懒加载）；详见第 1 节「板块成分展开」。
+6.6 ✅ **AI 接入与研究协议（v0.15 已完成，全局）**：右上角「AI添加」→ AI 接入弹窗（密码框/掩码/测试连接/会话存储/可选口令加密保险箱/清除/旧明文迁移）；`config/ai_protocol.json` + `docs/ai_protocol.md` + `web/data/ai_protocol.{js,json}`，前端 `ai-protocol.js` 与后端 `protocol.py` 强制执行协议（角色边界/数据与引用/内容红线/输出契约/提案硬约束/错误处理与修复 1 次）；Tab5 生成「盘后复盘摘要（含 citations）」与「因子调整提案（仅提案不生效）」；公告/新闻三源按日期归档（标题/日期/来源/摘要/链接），失败降级，页面展示并供 AI 引用 `news:<id>`；详见第 1 节「AI 接入、研究协议与公告/新闻」。
 7. **下一步：AI 研判 / 盘中实时监控（Tab5 预留，需确认预算）/ 模拟盘后续增强（可选）**：AI 复盘摘要与解释（不自动调参）、盘中实时行情（需免费/付费实时数据源）；模拟盘可评估分批成交、限价多日有效、历史回放等。
 8. **买卖点与因子线后续（可选，待用户确认）**：前段校准 `signal_weights.json` 权重/方向/阈值并在后段做样本外与稳健性验证；拿到朋友原始因子定义后校准 15 个暂定口径或引入独立新数据因子（资金流/龙虎榜/财务/板块）；因子回测更新按用户要求后置。
 9. **AI 接入（可选）**：仅在你确认 API 预算后加入 AI 复盘/解释，不做 AI 自动调参主导权重。

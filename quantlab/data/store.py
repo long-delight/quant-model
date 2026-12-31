@@ -159,6 +159,23 @@ CREATE TABLE IF NOT EXISTS board_members (
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_board_members_code ON board_members (code);
+
+-- 公开新闻/公告（v0.15：多源抓取、按发布日期归档，供页面 AI 分析引用；失败保留旧数据）
+CREATE TABLE IF NOT EXISTS news_items (
+    id TEXT PRIMARY KEY,             -- 稳定 id：<source_id>-<8位hash>（新闻引用格式 news:<id>）
+    source_id TEXT NOT NULL,         -- 来源标识：ths / sina / cninfo
+    source TEXT NOT NULL,            -- 来源显示名（同花顺 / 新浪财经·媒体 / 巨潮资讯）
+    category TEXT,                   -- 新闻 / 公告
+    title TEXT NOT NULL,
+    summary TEXT,                    -- 来源提供的摘要（已去 HTML、截断）
+    url TEXT,
+    related TEXT,                    -- 关联股票/标签（可选）
+    published_at TEXT NOT NULL,      -- 发布日期时间（北京时间 YYYY-MM-DD HH:MM）
+    published_date TEXT NOT NULL,    -- 发布日期（北京时间 YYYY-MM-DD）
+    fetched_at TEXT
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_news_items_date ON news_items (published_date, published_at);
 """
 
 SECURITY_COLUMNS = (

@@ -29,6 +29,7 @@ from .errors import (
 )
 from .models import AIConfig, AIMessage, AIRequest, AIResponse, AITask
 from .providers import AIProvider, get_provider
+from .protocol import validate_output
 from .tasks import get_task
 
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S | re.I)
@@ -91,8 +92,24 @@ def prepare_task(
     return task, req
 
 
-def validate_task_output(task: AITask, resp: AIResponse) -> None:
+def validate_task_output(
+    task: AITask,
+    resp: AIResponse,
+    *,
+    payload: Mapping[str, Any] | None = None,
+    secret: str | None = None,
+) -> None:
+    """结构校验 + AI 协议校验（内容边界/引用存在性/提案约束/密钥泄露）。
+
+    - 仅对协议中定义了契约的内置 JSON 任务（daily_review / factor_proposal）执行完整协议校验；
+    - 自定义任务保持原有 output_fields 校验；
+    - 任何校验失败抛 AITaskError，原因写清楚（不含密钥）。
+    """
     if task.output != "json":
+        # 纯文本任务也做密钥泄露检查
+        v = validate_output("freeform", resp.parsed, payload, secret=secret, text=resp.text or "")
+        if not v["ok"]:
+            raise AITaskError(f"任务 {task.name} 输出不符合 AI 协议（{v.get('code') or 'protocol'}）：{'；'.join(v['errors'][:5])}")
         return
     if not isinstance(resp.parsed, dict):
         raise AITaskError(f"任务 {task.name} 期望 JSON 对象输出，实际为 {type(resp.parsed).__name__}")
@@ -100,6 +117,11 @@ def validate_task_output(task: AITask, resp: AIResponse) -> None:
         missing = [k for k in task.output_fields if k not in resp.parsed]
         if missing:
             raise AITaskError(f"任务 {task.name} 输出缺少字段：{', '.join(missing)}")
+    if task.name in ("daily_review", "factor_proposal"):
+        v = validate_output(task.name, resp.parsed, payload, secret=secret, text=resp.text or "")
+        if not v["ok"]:
+            code = v.get("code") or "protocol"
+            raise AITaskError(f"任务 {task.name} 输出不符合 AI 协议（{code}）：{'；'.join(v['errors'][:5])}")
 
 
 class AIClient:
@@ -198,5 +220,5 @@ def run_task(task_name: str, payload: Mapping[str, Any], *, client: AIClient | N
     task, req = prepare_task(task_name, payload, config=cfg)
     cli = client if client is not None else AIClient(cfg)
     resp = cli.complete(req)
-    validate_task_output(task, resp)
+    validate_task_output(task, resp, payload=payload, secret=(cfg.api_key or None))
     return resp

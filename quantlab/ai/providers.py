@@ -230,16 +230,23 @@ class MockProvider(AIProvider):
         started = time.time()
         last_user = next((m.content for m in reversed(request.messages) if m.role == "user"), "")
         if request.json_mode:
-            # 覆盖内置任务可能校验的输出字段（daily_review / factor_explain 等），仅用于测试调用链
+            # 覆盖内置任务可能校验的输出字段（daily_review / factor_proposal / factor_explain 等），仅用于测试调用链
+            import re as _re
+            from .protocol import protocol_version
+            _m = _re.search(r'"(?:as_of|trade_date)"\s*:\s*"([^"]+)"', last_user)
             text = json.dumps(
                 {
                     "mock": True,
+                    "protocol_version": protocol_version(),
+                    "as_of": _m.group(1) if _m else "",
+                    "proposals": [],
                     "task": request.task,
                     "summary": "mock 摘要：未调用真实模型",
                     "key_points": ["mock 响应（未调用真实模型）"],
                     "risks": [],
                     "data_gaps": ["mock provider 不分析真实数据"],
-                    "compliance": "本内容仅用于测试调用链，不构成投资建议",
+                    "citations": [],
+                    "compliance": "本内容仅基于给定数据的研究摘要，不构成投资建议",
                     "plain": "mock 解释：未调用真实模型",
                     "how_to_read": ["mock 读法（未调用真实模型）"],
                     "caveats": ["mock provider 不分析真实数据"],
