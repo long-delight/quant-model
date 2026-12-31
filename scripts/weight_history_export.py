@@ -4,7 +4,9 @@
 用途：前端「04 滚动回测」净值图可叠加最近 5 次调参的收益曲线，并显示当前调参轮次。
 口径：统一用当前数据库（34 因子 raw 面板）+ 各版本当时的权重与弱市过滤配置回测，
       属"同口径重演"，与当年发布时的数字可能有细微差异（因子库与数据覆盖在扩展）。
-运行：python scripts/weight_history_export.py （只需在权重版本更新后重跑一次）
+运行：python scripts/weight_history_export.py [--if-needed]
+      --if-needed：meta.weight_history 缺失或与 config/factor_weights.json 的
+      权重版本不一致时才重算（CI 每次刷新调用，权重未变时秒级跳过）。
 """
 import json
 import sys
@@ -23,6 +25,8 @@ from quantlab.backtest import (  # noqa: E402
     simulate_portfolio,
     _pack_strategy_result,
 )
+
+WEIGHTS_CONFIG = Path("config/factor_weights.json")
 
 V10 = {
     "position": 1.0, "volume": 1.0, "momentum": 1.0, "volatility": 1.0, "bias": 1.0,
@@ -79,8 +83,25 @@ VERSIONS = [
 ]
 
 
+def _needed(conn) -> bool:
+    """meta.weight_history 缺失或与现行权重版本不一致时才重算。"""
+    try:
+        cfg_ver = json.loads(WEIGHTS_CONFIG.read_text(encoding="utf-8")).get("version", "")
+        row = conn.execute("SELECT value FROM meta WHERE key='weight_history'").fetchone()
+        if row is None:
+            return True
+        cur = json.loads(row[0])
+        return str(cur.get("current_key", "")) not in cfg_ver  # weights-v1.4 ↔ v1.4
+    except Exception:  # noqa: BLE001 - 判断失败宁可重算
+        return True
+
+
 def main():
     conn = store.connect("data/quant.db")
+    if "--if-needed" in sys.argv and not _needed(conn):
+        print("weight_history 与现行权重版本一致，跳过重算")
+        conn.close()
+        return
     base_cfg = BacktestConfig()
     print("loading market panel ...", flush=True)
     panel = load_market_panel(conn, base_cfg, progress=lambda m: print(m, flush=True))

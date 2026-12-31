@@ -82,6 +82,12 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         run: python -m quantlab refresh --workers 8
 
+      - name: Export AI tuning history curves (skip if weights unchanged) and rebuild web data
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          python scripts/weight_history_export.py --if-needed
+          python -m quantlab build-web
+
       - name: Mark refresh day (data trade date + coverage, Beijing timezone)
         if: steps.gate.outputs.skip != 'true'
         run: python scripts/refresh_gate.py --mark
