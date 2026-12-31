@@ -1,22 +1,24 @@
-# 外部数据资源清单与导入要求（v0.17）
+# 外部数据资源与自动抓取管道（v0.18）
 
-> 目标：为「资金流 / 财务 / 龙虎榜 / 融资 / 涨停历史 / 概念板块历史」六类因子补齐数据来源、
-> 关键字段与导入要求。所有渠道均为免费公开数据，个人研究用途。
+> 目标：为「资金流 / 财务 / 龙虎榜 / 融资 / 涨停历史 / 概念板块历史」六类因子补齐数据来源。
+> **v0.18 起主路径为自动抓取**（`python -m quantlab autodata`，规则见 `config/data_rules.json`），
+> 手动 CSV 导入降级为备选（写入同一张表、同一套因子映射）。所有渠道均为免费公开数据，个人研究用途。
 
-## 0. 总览
+## 0. 自动抓取规则（config/data_rules.json）
 
-| 数据集 | 标识 | 级别 | 关联因子 | 是否需要导入 | 备注 |
+| 数据集 | 标识 | 自动源 | 范围/频率 | PIT 处理 | 关联因子 |
 |---|---|---|---|---|---|
-| 个股资金流（主力净流入） | `moneyflow` | 个股×日 | `fund_flow` | 需要（约100日窗口，需每日增量） | 东财/同花顺自算口径，不能跨平台混用 |
-| 龙虎榜明细 | `lhb` | 个股×日（事件） | `lhb_count`、`lhb_net_buy` | 需要（可按日回溯） | 交易所前五席位口径 |
-| 融资融券明细 | `margin` | 个股×日 | `margin_mood` | 需要（T+1 可得） | 沪深字段不完全一致 |
-| 财务指标（季度） | `finance` | 个股×季 | `growth`、`quality` | 需要 | 必须带公告日期做 PIT |
-| 涨停/连板历史 | — | 个股×日 | `limit_up_cnt`、`limit_streak` | **不需要**（日线自算） | 按板块阈值近似，容差 0.3pp |
-| 下行波动 | — | 个股×日 | `low_downside_vol` | **不需要**（日线自算） | 下行半方差，直接对准回撤目标 |
-| 概念板块历史 | `concept_history` | 板块×日 | `concept_heat` | 可导入；或每日刷新自动积累 | 腾讯快照无历史回填 |
+| 个股资金流 | `moneyflow` | 新浪 `MoneyFlow.ssl_qsfx_lscjfb`（按个股，num≤100） | 打分池前 1000 只 · 每 20h 增量 | 当日收盘后可用 | `fund_flow` |
+| 龙虎榜明细 | `lhb` | 东财 datacenter `RPT_DAILYBILLBOARD_DETAILSNEW` | 全市场 · 回填 250 天 · 每 20h 增量 | 当晚披露 | `lhb_count`、`lhb_net_buy` |
+| 融资融券 | `margin` | 东财 datacenter `RPTA_WEB_RZRQ_GGMX` | 全市场 · 回填 130 天 · 每 20h 增量 | **入库日 = 数据日+1**（T+1 披露） | `margin_mood` |
+| 财务指标 | `finance` | 东财 datacenter `RPT_LICO_FN_CPD` | 全市场 8 个报告期 · 每 120h | 公告日+1 自然日（`load_finance_asof`） | `growth`、`quality` |
+| 概念板块历史 | `concept_history` | 离线回填（daily_bars+board_members 等权自算）+ concept_daily 快照镜像 | 354 板块 × 420 天 | 历史成分映射近似 | `concept_heat` |
 
-数据未导入时的行为：对应因子在截面缺省（返回 None），其权重**自动不计入分母**，
-覆盖率与综合分只相对本截面实际可用的因子计算，不影响其余因子与既有功能。
+**策略**：各数据集独立抓取、任一失败保留旧数据（keep_old）；依赖因子按有效覆盖自动降级。
+东财 push2/datacenter 在 GitHub Actions 海外 runner 可能 502——龙虎榜/融资/财务届时自动降级，
+新浪资金流与离线概念回填不依赖东财。字段映射、限速、重试等参数都在 `config/data_rules.json`。
+
+手动 CSV 备选与字段要求见文末第 7 节；以下为各数据集的口径说明。
 
 ## 1. 个股资金流（moneyflow）
 

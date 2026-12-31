@@ -208,6 +208,27 @@ def cmd_import_csv(args: argparse.Namespace) -> int:
         conn.close()
 
 
+def cmd_autodata(args: argparse.Namespace) -> int:
+    """按 config/data_rules.json 规则自动抓取外部数据（资金流/龙虎榜/融资/财务/概念历史）。"""
+    from .autodata import load_rules, run_autodata
+
+    conn = store.connect(DB_PATH)
+    try:
+        rules = load_rules()
+        _p(f"外部数据自动抓取（规则 {rules.get('version')}，策略 {rules.get('policy', {}).get('degrade', 'keep_old')}）")
+        meta = run_autodata(conn, only=list(args.only) if args.only else None, progress=_p)
+        for name, res in meta.get("datasets", {}).items():
+            if res.get("status") == "error":
+                _p(f"  {name}: 失败（保留旧数据）{res.get('error')}")
+            else:
+                extra = {k: v for k, v in res.items() if k not in ("status",)}
+                _p(f"  {name}: {res.get('status')} {extra}")
+        _p(f"摘要已写入 meta.autodata_summary（{meta.get('updated_at')}）")
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_import_status(args: argparse.Namespace) -> int:
     """查看导入数据集覆盖状态。"""
     from .imports import import_status
@@ -370,6 +391,13 @@ def cmd_build_web(args: argparse.Namespace) -> int:
 def cmd_refresh(args: argparse.Namespace) -> int:
     if not args.skip_fetch:
         cmd_update(args)
+    if not getattr(args, "skip_autodata", False):
+        # 外部数据自动抓取（规则见 config/data_rules.json）：按交易日增量，单数据集失败
+        # 保留旧缓存（keep_old），依赖数据集的因子按有效覆盖自动降级；放在打分前执行
+        try:
+            cmd_autodata(args)
+        except Exception as exc:  # noqa: BLE001 - 抓取失败不阻断刷新与页面生成
+            _p(f"[警告] 外部数据自动抓取异常（继续刷新，沿用已有缓存）：{type(exc).__name__}: {str(exc)[:120]}")
     report = load_coverage_report()
     incomplete = bool((report.get("coverage_gate") or {}).get("data_incomplete"))
     if not getattr(args, "skip_concept_deep", False):
@@ -709,6 +737,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--skip-concept-deep", action="store_true", help="跳过重点概念成分抓取与深度报告（保留上一份结果）")
             p.add_argument("--skip-board-members", action="store_true", help="跳过板块完整成分抓取（保留已有缓存，页面仍用缓存导出）")
             p.add_argument("--skip-news", action="store_true", help="跳过公开新闻/公告抓取（保留已有缓存，页面仍用缓存导出）")
+            p.add_argument("--skip-autodata", action="store_true", help="跳过外部数据自动抓取（资金流/龙虎榜/融资/财务/概念历史）")
             p.add_argument("--skip-web", action="store_true", help="跳过静态数据生成")
 
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
@@ -725,6 +754,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("import-status", help="查看导入数据集覆盖状态")
     p.set_defaults(func=cmd_import_status)
+
+    p = sub.add_parser("autodata", help="按规则自动抓取外部数据（资金流/龙虎榜/融资/财务/概念历史）")
+    p.add_argument("--only", action="append", help="仅抓取指定数据集（可重复：moneyflow/lhb/margin/finance/concept_history）")
+    p.set_defaults(func=cmd_autodata)
 
     p = sub.add_parser("score", help="仅运行多因子打分")
     p.set_defaults(func=cmd_score)

@@ -1,0 +1,62 @@
+{
+  "version": "rules-v1",
+  "updated_at": "2026-12-31 19:50:00",
+  "policy": {
+    "degrade": "keep_old",
+    "max_retries": 2,
+    "timeout_sec": 15,
+    "request_interval_sec": 0.12,
+    "note": "所有数据集独立抓取、任一失败保留旧缓存（keep_old）；依赖数据集的因子按有效覆盖自动降级，不影响原有功能。金额单位：资金流/龙虎榜/融资为元，同一数据集内一致。"
+  },
+  "datasets": {
+    "moneyflow": {
+      "enabled": true,
+      "label": "个股资金流（主力净流入）",
+      "source": "sina MoneyFlow.ssl_qsfx_lscjfb（按个股历史，num≤100）",
+      "pool": "scored",
+      "max_symbols": 1000,
+      "history_days": 100,
+      "refresh_interval_hours": 20,
+      "max_runtime_sec": 600,
+      "fields_map": {"main_net": "r0_net+r1_net（主力=超大单+大单净额）", "super_net": "r0_net", "big_net": "r1_net", "main_pct": "ratioamount×100", "amount": "r0+r1+r2+r3"}
+    },
+    "lhb": {
+      "enabled": true,
+      "label": "龙虎榜明细",
+      "source": "东财 datacenter RPT_DAILYBILLBOARD_DETAILSNEW（按交易日，pageSize 500）",
+      "backfill_days": 250,
+      "refresh_interval_hours": 20,
+      "fields_map": {"net_buy": "BILLBOARD_NET_AMT（同股同日多上榜原因合并求和）", "buy": "BILLBOARD_BUY_AMT", "sell": "BILLBOARD_SELL_AMT", "reason": "EXPLANATION"}
+    },
+    "margin": {
+      "enabled": true,
+      "label": "融资融券明细",
+      "source": "东财 datacenter RPTA_WEB_RZRQ_GGMX（按交易日全市场，pageSize 5000）",
+      "backfill_days": 130,
+      "pit_shift_days": 1,
+      "refresh_interval_hours": 20,
+      "fields_map": {"margin_balance": "RZYE", "margin_buy": "RZMRE", "short_balance": "RQYE"},
+      "pit_note": "交易所 T 日数据 T+1 开市前公布：入库 trade_date = 数据日期 + pit_shift_days"
+    },
+    "finance": {
+      "enabled": true,
+      "label": "财务指标（季度业绩报表）",
+      "source": "东财 datacenter RPT_LICO_FN_CPD（按报告期批量）",
+      "quarters": 8,
+      "refresh_interval_hours": 120,
+      "fields_map": {"profit_yoy": "SJLTZ", "revenue_yoy": "YSTZ", "roe": "WEIGHTAVG_ROE", "eps": "BASIC_EPS", "ann_date": "NOTICE_DATE（缺省用 UPDATE_DATE）"},
+      "pit_note": "因子可用日 = 公告日期 + 1 自然日（PIT 对齐，见 imports.load_finance_asof）"
+    },
+    "concept_history": {
+      "enabled": true,
+      "label": "概念板块历史（5日涨幅等）",
+      "sources": [
+        "offline_backfill：用 daily_bars + board_members 离线等权自算（CI 稳定、可重复，注意使用当前成分映射）",
+        "concept_daily_mirror：每日刷新把 concept_daily 真实快照镜像进 imported_data（覆盖回填值）"
+      ],
+      "backfill_days": 420,
+      "min_members": 5
+    }
+  },
+  "ci_note": "东财 push2/datacenter 在 GitHub Actions 海外 runner 可能 502：龙虎榜/融资/财务失败时自动降级保留旧数据；新浪资金流与离线概念历史回填不依赖东财，可达性更好。"
+}

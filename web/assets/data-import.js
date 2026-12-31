@@ -1,4 +1,113 @@
-/* 数据导入（v0.17）：外部 CSV（资金流/龙虎榜/融资/财务/概念历史）校验、规范化与导入指引。
+/* 自动数据管道（v0.18）：数据源规则、字段映射、PIT/降级策略与最近一次抓取摘要。
+ * 依赖 window.QUANT_DATA.autodata = {rules, summary}（由 web_build 从 config/data_rules.json 与 meta.autodata_summary 导出）。
+ */
+(function () {
+  "use strict";
+
+  var DATA = window.QUANT_DATA;
+  if (!DATA) return;
+  var auto = DATA.autodata || {};
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  var DS_LABEL = { moneyflow: "个股资金流", lhb: "龙虎榜明细", margin: "融资融券", finance: "财务指标（季度）", concept_history: "概念板块历史" };
+
+  function statusTag(res) {
+    if (!res) return '<span class="tag muted">未运行</span>';
+    var s = res.status;
+    if (s === "error") return '<span class="tag warn">失败·保留旧数据</span>';
+    if (s === "skipped_fresh") return '<span class="tag ok">新鲜·跳过</span>';
+    if (s === "up_to_date" || s === "ok") return '<span class="tag ok">成功</span>';
+    if (s === "disabled") return '<span class="tag muted">已停用</span>';
+    return '<span class="tag muted">' + esc(s) + "</span>";
+  }
+  function resDetail(name, res) {
+    if (!res) return "—";
+    var bits = [];
+    if (res.rows != null) bits.push("新增行 " + res.rows);
+    if (res.backfilled != null) bits.push("回填行 " + res.backfilled);
+    if (res.mirrored != null) bits.push("快照镜像 " + res.mirrored);
+    if (res.symbols != null) bits.push("个股 " + res.symbols);
+    if (res.failed != null && res.failed > 0) bits.push("失败个股 " + res.failed);
+    if (res.dates != null) bits.push("交易日 " + res.dates);
+    if (res.elapsed_sec != null) bits.push(res.elapsed_sec + "s");
+    return bits.join(" · ") || "—";
+  }
+
+  function renderAutoPipe() {
+    var box = $("autodata-box");
+    if (!box) return;
+    var rules = auto.rules, summary = auto.summary;
+    if (!rules) {
+      box.innerHTML = '<div class="notice">暂无数据管道规则（请先 build-web 导出 config/data_rules.json）。</div>';
+      return;
+    }
+    var datasets = rules.datasets || {};
+    var sum = (summary && summary.datasets) || {};
+    var rows = [];
+    Object.keys(datasets).forEach(function (name) {
+      var d = datasets[name];
+      var s = sum[name];
+      var src = d.source || (d.sources || []).join(" / ") || "—";
+      var fmap = d.fields_map || {};
+      var fmHtml = Object.keys(fmap).map(function (k) { return "<code>" + esc(k) + "</code>=" + esc(fmap[k]); }).join("；");
+      var pit = d.pit_note ? '<div class="muted small">PIT：' + esc(d.pit_note) + "</div>" : "";
+      var srcHtml = esc(src) + (fmHtml ? '<div class="muted small">' + fmHtml + "</div>" : "") + pit;
+      rows.push(
+        '<tr><td><b>' + esc(DS_LABEL[name] || name) + "</b><div class='muted small'>" + esc(name) + "</div></td>" +
+        "<td>" + srcHtml + "</td>" +
+        "<td>" + statusTag(s) + '<div class="muted small">' + resDetail(name, s) + "</div></td>" +
+        "<td>" + (d.refresh_interval_hours ? "每 " + d.refresh_interval_hours + "h" : "—") + (d.max_symbols ? " · ≤" + d.max_symbols + " 只" : "") + (d.backfill_days ? " · 回填 " + d.backfill_days + " 天" : "") + "</td></tr>"
+      );
+    });
+    var policy = rules.policy || {};
+    var summaryBits = [];
+    if (summary) {
+      summaryBits.push("规则 " + esc(summary.rules_version || rules.version || "—"));
+      summaryBits.push("更新 " + esc(summary.updated_at || "—"));
+      summaryBits.push("策略 " + esc(summary.degrade || policy.degrade || "keep_old"));
+    }
+    box.innerHTML =
+      '<div class="card imp-card">' +
+      '<div class="section-head compact"><div><h3>自动抓取规则（config/data_rules.json）</h3>' +
+      '<p class="muted small">' + esc(policy.note || "") + "</p></div>" +
+      '<div class="head-chips">' + summaryBits.map(function (b) { return '<span class="status-pill">' + b + "</span>"; }).join("") + "</div></div>" +
+      '<div class="table-wrap"><table class="data-table imp-fields-table"><thead><tr><th>数据集</th><th>数据源 / 字段映射</th><th>最近一次抓取</th><th>频率 / 范围</th></tr></thead><tbody>' +
+      rows.join("") +
+      "</tbody></table></div>" +
+      '<p class="muted small" style="margin:8px 0 0 4px">' + esc(rules.ci_note || "") + "</p>" +
+      '<div class="imp-actions"><button class="btn ghost" type="button" data-autodata-cmd="run">复制抓取命令</button></div>' +
+      "</div>";
+  }
+
+  function bindAuto() {
+    var btn = document.querySelector("[data-autodata-cmd]");
+    if (btn) btn.addEventListener("click", function () {
+      var text = "python -m quantlab autodata";
+      var done = function () {
+        var el = $("imp-global-msg");
+        if (el) el.textContent = "已复制：" + text + "（在项目目录执行；refresh 流程会自动调用）";
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done);
+      else { var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch (e) {} ta.remove(); done(); }
+    });
+  }
+
+  function renderAll() {
+    renderAutoPipe();
+    if (window.__impRenderDatasets) window.__impRenderDatasets();
+    if (window.__impBind) window.__impBind();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", renderAll);
+  else renderAll();
+})();
+
+/* ---------------- 手动 CSV 导入（降级备选，与自动管道写入同一张表） ----------------
  * 依赖 window.QUANT_DATA.imports（由 web_build 导出）与 DATA.factors.implemented[].requires。
  * 浏览器只做：格式说明 / 模板下载 / 上传校验 / 列映射 / 规范化 CSV 下载 / 生成 CLI 命令。
  * 入库统一走 CLI：python -m quantlab import-csv --dataset <name> --file <path>
@@ -316,14 +425,7 @@
     });
   }
 
-  function renderAll() {
-    renderDatasets();
-    bind();
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", renderAll);
-  } else {
-    renderAll();
-  }
+  /* 渲染由上方「自动数据管道」IIFE 编排（__impRenderDatasets / __impBind） */
+  window.__impRenderDatasets = renderDatasets;
+  window.__impBind = bind;
 })();

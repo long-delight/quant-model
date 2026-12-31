@@ -97,7 +97,7 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-5"><i>05</i>盘后监控 &amp; 告警</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-6"><i>06</i>当日研判模拟</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-7"><i>07</i>涨停梯队 &amp; 连板</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="tab-8"><i>08</i>数据导入 &amp; 因子映射</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-8"><i>08</i>数据管道 &amp; 因子映射</button>
   </nav>
 
   <main class="content">
@@ -746,20 +746,20 @@
       <div class="notes" id="ladder-notes"></div>
     </section>
 
-    <!-- 08 数据导入 & 因子映射（v0.17） -->
-    <section class="panel" id="tab-8" role="tabpanel" aria-label="数据导入与因子映射">
+    <!-- 08 数据管道 & 因子映射（v0.18） -->
+    <section class="panel" id="tab-8" role="tabpanel" aria-label="数据管道与因子映射">
       <div class="section-head">
         <div>
-          <h2>数据导入 &amp; 因子映射（资金流 / 龙虎榜 / 融资 / 财务 / 概念历史）</h2>
-          <p class="muted" id="imp-subtitle">导入外部数据后，对应因子在打分与回测中自动启用；未导入时因子缺省、权重自动降级，不影响现有功能。</p>
+          <h2>自动数据管道 &amp; 因子映射（资金流 / 龙虎榜 / 融资 / 财务 / 概念历史）</h2>
+          <p class="muted" id="imp-subtitle">数据按 <code>config/data_rules.json</code> 规则自动抓取入库并映射到因子库，参与打分与回测；单数据集失败保留旧缓存，未覆盖时因子缺省、权重自动降级，不影响现有功能。</p>
         </div>
         <div class="head-chips" id="imp-summary"></div>
       </div>
+      <div id="autodata-box"></div>
       <div class="notice">
-        <b>工作流：</b>① 从下方推荐渠道导出/下载数据 CSV → ② 在本页选择数据集并上传，完成校验与列映射预览 →
-        ③ 下载「规范化 CSV」，保存到项目目录 <code>data/imports/&lt;数据集&gt;.csv</code> →
-        ④ 执行复制好的导入命令 <code>python -m quantlab import-csv …</code> →
-        ⑤ <code>python -m quantlab refresh</code>（或 score + build-web）重建页面数据包，对应因子即参与打分；回测会读取同一批数据。
+        <b>工作流（自动为主）：</b><code>python -m quantlab autodata</code>（或 <code>refresh</code> 自动包含）按规则增量抓取 →
+        数据写入本地 SQLite → 打分/回测自动读取（PIT 对齐）→ <code>build-web</code> 更新本页覆盖状态。<br/>
+        <b>降级备选（手动 CSV）：</b>自动源不可用时，仍可从下方推荐渠道导出 CSV，用上传校验 + 导入命令入库，与自动管道写入同一张表、同一套因子映射。
       </div>
       <div class="muted small" id="imp-global-msg" aria-live="polite"></div>
       <div id="imp-datasets"></div>

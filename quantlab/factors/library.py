@@ -807,10 +807,11 @@ def factor_lhb_count(df: pd.DataFrame) -> float | None:
     key="lhb_net_buy",
     label="龙虎榜净买",
     category="资金",
-    direction=1,
-    source="模板因子 dragon_tiger（v0.17 实现，依赖导入数据集 lhb）",
-    description="近 20 日龙虎榜净买额累计（交易所前五席位口径，单位由导入数据决定，只用于截面排序）。",
-    formula="近20日 Σ净买额（≥1 个有效值）",
+    direction=-1,
+    source="模板因子 dragon_tiger（v0.18 按抓取数据 IC 证据定方向：-1）",
+    description="近 20 日龙虎榜净买额累计（交易所前五席位口径）：IC 分析显示净买入越多的上榜股"
+    "短期越易退潮（2026 下半年 5 日 IC -0.031、t=-8.5），方向取负以规避短线资金拥挤。",
+    formula="近20日 Σ净买额（≥1 个有效值），方向 -1",
     provisional=True,
     min_bars=62,
 )
@@ -831,7 +832,7 @@ def factor_lhb_net_buy(df: pd.DataFrame) -> float | None:
     label="融资杠杆情绪",
     category="风险",
     direction=-1,
-    source="模板因子 margin_risk（v0.17 实现，依赖导入数据集 margin）",
+    source="模板因子 margin_risk（v0.18 自动抓取数据验证：5 日 IC +0.057、t=4.5，方向确认 -1）",
     description="融资余额 5 日变化率取负：杠杆资金快速加仓后往往伴随回调，追高杠杆对回撤不利。",
     formula="-(融资余额/5日前融资余额 - 1) × 100",
     provisional=True,
@@ -857,7 +858,7 @@ def factor_margin_mood(df: pd.DataFrame) -> float | None:
     label="业绩增速",
     category="基本面",
     direction=1,
-    source="模板因子 fundamental（v0.17 实现，依赖导入数据集 finance，PIT 对齐）",
+    source="模板因子 fundamental（v0.18 抓取数据 IC -0.022 与方向相反 → 按 v0.16 规则降权不翻转）",
     description="最近一期已披露的净利润同比增速：增速为正且更高的公司中期风险收益比更好；"
     "按公告日期对齐避免使用未来数据。",
     formula="最近一期（公告日+1天起可用）净利润同比%",

@@ -156,6 +156,13 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         imports = import_status(conn)
     except Exception:  # noqa: BLE001
         imports = {}
+    from .autodata import load_rules
+
+    try:
+        autodata_rules = load_rules()
+        autodata_summary = _jloads(store.get_meta(conn, "autodata_summary"), None)
+    except Exception:  # noqa: BLE001
+        autodata_rules, autodata_summary = None, None
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
@@ -174,6 +181,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         },
         "factors": {"implemented": meta_factors, "planned": PLANNED_FACTORS},
         "imports": imports,
+        "autodata": {"rules": autodata_rules, "summary": autodata_summary},
         "scores": {
             "date": trade_date,
             "weights": weight_rows,
@@ -197,6 +205,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             "notes": [
                 "首版复盘覆盖：行情广度、涨停/跌停与连板梯队（估算）、多因子选股名单。",
                 "概念板块复盘：资金流、5/10/20日涨跌幅排名、轮动强度、板块领涨股（同花顺主源，东财降级）。",
+                "外部数据管道（v0.18）：资金流/龙虎榜/融资/财务/概念历史按 config/data_rules.json 规则自动抓取，单数据集失败保留旧缓存，因子按有效覆盖自动降级（见「08 数据管道」）。",
                 "滚动回测：样本外切分、交易成本、T+1/涨跌停/停牌/整手约束、历史胜率与Wilson区间、参数敏感性、因子IC衰减与多重检验。",
                 "个人交易日志复盘：按用户确认暂不做（仅市场每日复盘）。",
             ],

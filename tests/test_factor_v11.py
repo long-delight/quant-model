@@ -44,10 +44,11 @@ class RegistryAndWeightsTests(unittest.TestCase):
         # v0.17 新增：涨停/连板方向为 -1（IC 证据：低涨停频次更优）
         for k in ("limit_up_cnt", "limit_streak"):
             self.assertEqual(REGISTRY[k].direction, -1)
-        for k in ("low_downside_vol", "fund_flow", "lhb_net_buy", "growth", "quality", "concept_heat"):
+        # v0.18：抓取数据 IC 证据——lhb_net_buy 方向改 -1（净买入越多短期越退潮）
+        for k in ("low_downside_vol", "fund_flow", "growth", "quality", "concept_heat"):
             self.assertEqual(REGISTRY[k].direction, 1)
-        self.assertEqual(REGISTRY["lhb_count"].direction, -1)
-        self.assertEqual(REGISTRY["margin_mood"].direction, -1)
+        for k in ("lhb_count", "lhb_net_buy", "margin_mood"):
+            self.assertEqual(REGISTRY[k].direction, -1)
 
     def test_planned_list_prunes_implemented_and_keeps_data_gaps(self):
         planned = {x["key"] for x in PLANNED_FACTORS}
@@ -72,14 +73,16 @@ class RegistryAndWeightsTests(unittest.TestCase):
         # 风险倾斜：低波/防彩票/低偏度高权重
         for k in ("low_vol", "max_ret", "neg_skew", "vol_stability", "pv_corr"):
             self.assertGreaterEqual(float(w[k]), 1.5, k)
-        # v0.17：limit_up_cnt 按扫描定 1.0；防御角落因子默认关闭
+        # v0.18 最终权重（weights-v1.4，变体扫描择优）
         self.assertEqual(float(w["limit_up_cnt"]), 1.0)
         self.assertEqual(float(w["limit_streak"]), 0)
         self.assertEqual(float(w["low_downside_vol"]), 0)
-        # 导入数据因子预备权重（未导入时自动降级）
-        for k in ("fund_flow", "lhb_count", "lhb_net_buy", "margin_mood", "growth", "quality", "concept_heat"):
-            self.assertGreater(float(w[k]), 0, k)
-        self.assertEqual(cfg.get("version"), "weights-v1.2")
+        self.assertEqual(float(w["lhb_count"]), 1.0)
+        self.assertEqual(float(w["lhb_net_buy"]), 1.0)
+        # 覆盖偏差/IC 不稳的导入数据因子默认关闭（因子保留，数据齐备后可手动开启）
+        for k in ("fund_flow", "margin_mood", "growth", "quality", "concept_heat"):
+            self.assertEqual(float(w[k]), 0, k)
+        self.assertEqual(cfg.get("version"), "weights-v1.4")
         v2 = json.loads(V2_WEIGHTS_PATH.read_text(encoding="utf-8"))
         self.assertEqual(len(v2["factors"]), 24)
         self.assertTrue(all(abs(float(v) - 1.0) < 1e-9 for v in v2["factors"].values()))

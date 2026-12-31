@@ -133,6 +133,36 @@
     return truncateText(t == null ? "" : t, MAX_PAYLOAD_CHARS);
   }
 
+  /** 外部数据管道（v0.18）：抓取规则、覆盖与最近一次抓取状态（供 AI 分析引用与数据缺口标注）。 */
+  function dataPipelineSection(d) {
+    const auto = d.autodata || {};
+    const rules = auto.rules || {};
+    const summary = auto.summary || {};
+    const sum = summary.datasets || {};
+    const imports = d.imports || {};
+    const datasets = {};
+    Object.keys(rules.datasets || {}).forEach((k) => {
+      const r = rules.datasets[k] || {};
+      const s = sum[k] || {};
+      const cov = imports[k] || {};
+      datasets[k] = {
+        source: r.source || (r.sources || []).join(" / ") || null,
+        enabled: r.enabled !== false,
+        rows: numOrNull(cov.rows) || 0,
+        coverage: cov.date_min ? cov.date_min + "~" + (cov.date_max || "") : null,
+        last_fetch: s.status || null,
+        last_fetch_detail: s.rows != null || s.backfilled != null ? (s.rows != null ? "rows=" + s.rows : "backfilled=" + s.backfilled) : null,
+      };
+    });
+    return {
+      rules_version: rules.version || null,
+      degrade_policy: (rules.policy || {}).degrade || null,
+      updated_at: summary.updated_at || null,
+      datasets: datasets,
+      note: "外部数据按 config/data_rules.json 自动抓取入库；coverage 为入库行数与日期范围；抓取失败时保留旧数据（keep_old），因子按有效覆盖自动降级。分析中引用外部数据集时需注明其覆盖范围，缺失时在 data_gaps 中说明。",
+    };
+  }
+
   /** 从页面 QUANT_DATA 提取盘后复盘所需的最小聚合数据（不含任何密钥/个人数据）。 */
   function buildDailyReviewPayload(data) {
     const d = data && typeof data === "object" ? data : {};
@@ -206,6 +236,7 @@
       news_note: news.length
         ? "公开新闻/公告（按日期；可能发布于 trade_date 之后，引用需带日期，格式 news:<id>）"
         : "本次数据包无可用新闻/公告（data_gaps 需注明）",
+      data_pipeline: dataPipelineSection(d),
     };
   }
 
@@ -302,6 +333,7 @@
       factor_v2: v2,
       market: market,
       news: news,
+      data_pipeline: dataPipelineSection(d),
       constraints: {
         allowed_types: ["factor_weight", "factor_enable", "factor_disable", "threshold"],
         weight_min: 0,
@@ -454,6 +486,7 @@
     buildDailyReviewMessages: buildDailyReviewMessages,
     buildProposalPayload: buildProposalPayload,
     buildProposalMessages: buildProposalMessages,
+    dataPipelineSection: dataPipelineSection,
     parseJsonText: parseJsonText,
     validateSummary: validateSummary,
     callChat: callChat,

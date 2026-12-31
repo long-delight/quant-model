@@ -1,7 +1,7 @@
 {
-  "_comment": "v0.17 第二版权重（weights-v1.2）：v1.1 的 24 因子证据权重保持不变；新增因子按权重扫描（scripts/weight_scan*_v017.py）确定——limit_up_cnt=1.0（方向-1，5日IC+0.051/t=11.8，加入后收益与回撤同升）；low_downside_vol 虽 5日IC+0.038 但与 low_vol/max_ret/vol_stability 堆叠形成防御角落、扫描中拖累收益约2-4pp，默认关闭（0）可手动开启；limit_streak 5日IC 弱(+0.015/t=8.1)且1日方向相反，默认关闭。导入数据因子（fund_flow/lhb_*/margin_mood/growth/quality/concept_heat）为预备权重，待数据导入积累后按 IC 校准；未导入时权重自动不计入分母、不影响打分。回撤控制主力为回测的市场状态过滤（沪深300低于MA60时以60%现金重建仓位，BacktestConfig.regime_*）。weight=0 可关闭因子；修改后重新运行 python -m quantlab score && build-web。",
-  "updated_at": "2026-12-31 19:10:00",
-  "version": "weights-v1.2",
+  "_comment": "v0.18 最终权重（weights-v1.4）：外部数据自动抓取入库后经 5日 IC 校准 + 9 组合变体扫描（scripts/weight_scan3_v018.py）——lhb_count/-lhb_net_buy 方向 -1 启用 1.0（IC-0.093/t=4.7、IC-0.031/t=8.5，激活后全区间年化 10.85%→11.45%、OOS 12.54%→14.07%，回撤不变）；margin_mood（IC+0.057/t=4.5 但两融标的仅约3000只、覆盖偏差扭曲可选池）、fund_flow（IC-0.046 前后段不稳且仅前1000只有数据）、growth（IC-0.022 与方向相反）、quality（IC+0.014 弱）、concept_heat（前后段方向不稳）默认 0，因子保留、数据齐备/历史变长后可手动开启。既有 24 因子 v1.1 权重与 limit_up_cnt=1.0/limit_streak=0/low_downside_vol=0 保持；回撤控制主力仍为弱市状态过滤（沪深300<MA60 → 60% 现金重建）。weight=0 可关闭因子；修改后重新运行 python -m quantlab score && build-web。",
+  "updated_at": "2026-12-31 20:25:00",
+  "version": "weights-v1.4",
   "factors": {
     "position": 0.65,
     "volume": 0.4,
@@ -30,12 +30,12 @@
     "limit_up_cnt": 1.0,
     "limit_streak": 0,
     "low_downside_vol": 0,
-    "fund_flow": 1.0,
-    "lhb_count": 0.8,
-    "lhb_net_buy": 0.8,
-    "margin_mood": 0.8,
-    "growth": 1.0,
-    "quality": 1.0,
-    "concept_heat": 1.0
+    "fund_flow": 0,
+    "lhb_count": 1.0,
+    "lhb_net_buy": 1.0,
+    "margin_mood": 0,
+    "growth": 0,
+    "quality": 0,
+    "concept_heat": 0
   }
 }
