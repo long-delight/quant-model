@@ -1405,7 +1405,8 @@
   // ================= Tab 04 滚动回测 & 因子优化 =================
   const BT_POOL_LABEL = { main: "主板", chinext: "创业板", etf: "ETF" };
   const BT_STRATEGY_LABEL = { equal: "等权（现行）", icir: "滚动 IC/IR" };
-  const btState = { pool: "main", strategy: "equal" };
+  const BT_SPAN_LABEL = { full: "全期", "3y": "近3年", "4y": "近4年" };
+  const btState = { pool: "main", strategy: "equal", span: "full", history: "off" };
 
   const fmtRatioPct = (v, digits = 2) => {
     if (v == null || Number.isNaN(Number(v))) return "—";
@@ -1427,13 +1428,59 @@
     return (n > 0 ? "+" : "") + n.toFixed(digits);
   };
 
-  function btCurveSvg(item) {
-    const pts = (item && item.curve) || [];
+  function btSpanStartDate(endDate, span) {
+    if (span === "full" || !endDate) return null;
+    const years = span === "3y" ? 3 : 4;
+    const d = new Date(String(endDate) + "T00:00:00Z");
+    if (Number.isNaN(d.getTime())) return null;
+    d.setUTCFullYear(d.getUTCFullYear() - years);
+    return d.toISOString().slice(0, 10);
+  }
+
+  // 按 5 日采样净值估算窗口指标（几何年化 / 年化波动 / Sharpe / 最大回撤）
+  function estMetrics(pts, col) {
+    const n = pts.length;
+    if (n < 4) return null;
+    const first = Number(pts[0][col]);
+    const last = Number(pts[n - 1][col]);
+    if (!(first > 0) || !(last > 0)) return null;
+    const total = last / first - 1;
+    const stepDays = 5;
+    const days = (n - 1) * stepDays;
+    const ann = Math.pow(1 + total, 245 / days) - 1;
+    const rets = [];
+    for (let i = 1; i < n; i += 1) {
+      const a = Number(pts[i - 1][col]);
+      const b = Number(pts[i][col]);
+      if (a > 0 && b > 0) rets.push(b / a - 1);
+    }
+    let vol = null;
+    let sharpe = null;
+    if (rets.length >= 4) {
+      const mean = rets.reduce((s, x) => s + x, 0) / rets.length;
+      const sd = Math.sqrt(rets.reduce((s, x) => s + (x - mean) * (x - mean), 0) / (rets.length - 1));
+      vol = sd * Math.sqrt(245 / stepDays);
+      sharpe = vol > 0 ? ann / vol : null;
+    }
+    let peak = -Infinity;
+    let mdd = 0;
+    for (let i = 0; i < n; i += 1) {
+      const v = Number(pts[i][col]);
+      if (v > peak) peak = v;
+      if (peak > 0) mdd = Math.min(mdd, v / peak - 1);
+    }
+    return { total, ann, vol, sharpe, mdd, days };
+  }
+
+  function btCurveSvg(item, opts = {}) {
+    const pts = opts.pts || (item && item.curve) || [];
+    const overlays = opts.overlays || [];
     const splitDate = ((item && item.stats) || {}).split_date;
-    if (pts.length < 2) return '<text x="380" y="140" text-anchor="middle" class="bt-axis-text">暂无净值曲线</text>';
-    const W = 760, H = 280;
-    const padL = 52, padR = 16, padT = 14, padB = 30;
+    if (pts.length < 2) return '<text x="380" y="150" text-anchor="middle" class="bt-axis-text">暂无净值曲线</text>';
+    const W = 760, H = 300;
+    const padL = 52, padR = 16, padT = 14, padB = 40;
     const vals = pts.flatMap((p) => [Number(p[1]), Number(p[2])]).filter((v) => Number.isFinite(v));
+    overlays.forEach((ov) => (ov.vals || []).forEach((v) => { if (Number.isFinite(Number(v))) vals.push(Number(v)); }));
     let lo = Math.min(...vals), hi = Math.max(...vals);
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
     if (hi - lo < 1e-6) { hi += 0.02; lo -= 0.02; }
@@ -1447,13 +1494,18 @@
       const val = hi - (hi - lo) * g / 4;
       const y = yAt(val);
       out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="bt-grid-line"/>`;
-      out += `<text x="${padL - 7}" y="${(y + 3.2).toFixed(1)}" text-anchor="end" class="bt-axis-text">${val.toFixed(2)}</text>`;
+      const isOne = Math.abs(val - 1) < (hi - lo) / 40;
+      out += `<text x="${padL - 7}" y="${(y + 3.2).toFixed(1)}" text-anchor="end" class="bt-axis-text${isOne ? " bt-axis-one" : ""}">${val.toFixed(2)}</text>`;
     }
     const xIdx = [0, Math.floor((n - 1) / 3), Math.floor(2 * (n - 1) / 3), n - 1];
     xIdx.forEach((i, k) => {
       const anchor = k === 0 ? "start" : k === xIdx.length - 1 ? "end" : "middle";
-      out += `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" class="bt-axis-text">${esc(pts[i][0])}</text>`;
+      out += `<text x="${xAt(i).toFixed(1)}" y="${H - padB + 14}" text-anchor="${anchor}" class="bt-axis-text">${esc(pts[i][0])}</text>`;
     });
+    // 轴标题：纵轴=净值倍数（首日归一为 1），横轴=交易日
+    out += `<text class="bt-axis-title" x="${padL - 6}" y="${padT + 2}" text-anchor="start">净值（首日=1.00）</text>`;
+    out += `<text class="bt-axis-title" transform="rotate(-90 11 ${((H - padB + padT) / 2).toFixed(1)})" x="11" y="${((H - padB + padT) / 2).toFixed(1)}" text-anchor="middle">净值倍数（1.28=+28%）</text>`;
+    out += `<text class="bt-axis-title" x="${W - padR}" y="${H - 2}" text-anchor="end">交易日（日期）</text>`;
     if (splitDate) {
       const si = pts.findIndex((p) => p[0] >= splitDate);
       if (si >= 0) {
@@ -1462,6 +1514,23 @@
         out += `<text x="${(sx + 5).toFixed(1)}" y="${padT + 11}" class="bt-split-text">样本外起点</text>`;
       }
     }
+    // 叠加：最近几次调参版本的历史净值（虚线，颜色区分轮次；断点分段绘制）
+    overlays.forEach((ov) => {
+      let seg = null;
+      const parts = [];
+      for (let i = 0; i < n; i += 1) {
+        const v = Number((ov.vals || [])[i]);
+        if (Number.isFinite(v)) {
+          if (!seg) seg = [];
+          seg.push(`${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`);
+        } else if (seg) {
+          if (seg.length >= 2) parts.push(seg);
+          seg = null;
+        }
+      }
+      if (seg && seg.length >= 2) parts.push(seg);
+      parts.forEach((ps) => { out += `<polyline class="bt-line-hist ${ov.cls}" points="${ps.join(" ")}"/>`; });
+    });
     const line = (idx, cls) => `<polyline class="${cls}" points="${pts.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p[idx]).toFixed(1)}`).join(" ")}"/>`;
     out += line(2, "bt-line-bench");
     out += line(1, "bt-line-strategy");
@@ -1484,24 +1553,81 @@
     const full = m.full || {};
     const oos = m.out_of_sample || {};
     const st = item.stats || {};
+    const wh = backtest.weight_history || null;
+    // 按所选期限截取净值窗口（估算口径：沿用全期曲线，不重跑模拟）
+    const spanStart = btSpanStartDate(st.end_date, btState.span);
+    const curveAll = item.curve || [];
+    const pts = spanStart ? curveAll.filter((p) => String(p[0]) >= spanStart) : curveAll;
+    // 调参历史叠加（第 1~N-1 轮为叠加虚线；现行权重即当前策略主线，不重复画线）
+    let overlays = [];
+    let overlayIdx = 0;
+    if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions) && wh.dates) {
+      const wIdx = {};
+      wh.dates.forEach((d, i) => { wIdx[String(d)] = i; });
+      wh.versions.forEach((v) => {
+        if (v.key === wh.current_key) return;
+        const vals = pts.map((p) => {
+          const i = wIdx[String(p[0])];
+          return i == null ? NaN : Number((v.nav || [])[i]);
+        });
+        overlays.push({ label: `${v.label}（${v.key}）`, cls: `bt-line-h${overlayIdx + 1}`, vals });
+        overlayIdx += 1;
+      });
+    }
     const cards = [
-      { label: `${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(full.annualized_return), cls: clsRatio(full.annualized_return), note: `累计 ${fmtSignedRatioPct(full.total_return)} · 年化波动 ${fmtRatioPct(full.annualized_vol)}` },
-      { label: "年化超额（相对沪深300）", value: fmtSignedRatioPct(full.excess_annualized_return), cls: clsRatio(full.excess_annualized_return), note: `基准年化 ${fmtSignedRatioPct(full.benchmark_annualized_return)} · 信息比率 ${fmt(full.information_ratio, 2)}` },
-      { label: "最大回撤", value: fmtSignedRatioPct(full.max_drawdown), cls: clsRatio(full.max_drawdown), note: `最长回撤持续 ${full.max_drawdown_days == null ? "—" : full.max_drawdown_days} 个交易日` },
-      { label: "Sharpe（年化，rf=0）", value: fmt(full.sharpe, 2), cls: clsRatio(full.sharpe), note: `日胜率 ${fmtRatioPct(full.daily_win_rate)} · 跑赢基准日占比 ${fmtRatioPct(full.excess_daily_win_rate)}` },
-      { label: "样本外年化超额", value: fmtSignedRatioPct(oos.excess_annualized_return), cls: clsRatio(oos.excess_annualized_return), note: `样本外累计 ${fmtSignedRatioPct(oos.total_return)} · 样本外最大回撤 ${fmtSignedRatioPct(oos.max_drawdown)}` },
-      { label: "累计交易成本", value: "¥" + fmt(st.costs, 0), cls: "", note: `约为初始资金 ${fmtRatioPct(st.costs_pct)} · 换手 ${fmt(st.turnover, 1)} 倍 · 成交 ${st.trades == null ? "—" : st.trades} 笔` },
+      { label: `${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(full.annualized_return), cls: clsRatio(full.annualized_return), note: `累计 ${fmtSignedRatioPct(full.total_return)} · 年化波动 ${fmtRatioPct(full.annualized_vol)}`, tip: "含义：几何年化收益率。口径：期末净值^(245/交易日数)−1，已扣全部交易成本。解读：与基准年化同看，波动大时需配合 Sharpe 与最大回撤。" },
+      { label: "年化超额（相对沪深300）", value: fmtSignedRatioPct(full.excess_annualized_return), cls: clsRatio(full.excess_annualized_return), note: `基准年化 ${fmtSignedRatioPct(full.benchmark_annualized_return)} · 信息比率 ${fmt(full.information_ratio, 2)}`, tip: "含义：策略年化−沪深300年化，主动管理增量。口径：两净值各自几何年化后相减。解读：>0 跑赢大盘；信息比率=超额/跟踪误差，>0.5 较好。" },
+      { label: "最大回撤", value: fmtSignedRatioPct(full.max_drawdown), cls: clsRatio(full.max_drawdown), note: `最长回撤持续 ${full.max_drawdown_days == null ? "—" : full.max_drawdown_days} 个交易日`, tip: "含义：净值从历史高点到最低点的最大跌幅。口径：max(1−净值/历史最高)。解读：−30% 表示最坏时缩水三成；对照自身风险承受力。" },
+      { label: "Sharpe（年化，rf=0）", value: fmt(full.sharpe, 2), cls: clsRatio(full.sharpe), note: `日胜率 ${fmtRatioPct(full.daily_win_rate)} · 跑赢基准日占比 ${fmtRatioPct(full.excess_daily_win_rate)}`, tip: "含义：每单位波动换来的收益。口径：年化收益÷年化波动。解读：>1 优秀、0.5~1 可接受、<0.5 偏弱。" },
+      { label: "样本外年化超额", value: fmtSignedRatioPct(oos.excess_annualized_return), cls: clsRatio(oos.excess_annualized_return), note: `样本外累计 ${fmtSignedRatioPct(oos.total_return)} · 样本外最大回撤 ${fmtSignedRatioPct(oos.max_drawdown)}`, tip: "含义：时间后 40%（未参与调参）区间的年化超额，最接近真实未来表现。解读：样本外明显差于样本内→有过拟合嫌疑；仍为正且回撤可控→可信度较高。" },
+      { label: "累计交易成本", value: "¥" + fmt(st.costs, 0), cls: "", note: `约为初始资金 ${fmtRatioPct(st.costs_pct)} · 换手 ${fmt(st.turnover, 1)} 倍 · 成交 ${st.trades == null ? "—" : st.trades} 笔`, tip: "含义：全程佣金+印花税+过户费+滑点总额。口径：佣金万2.5(最低5元)+卖出印花税0.05%+过户费0.001%+滑点0.1%。解读：占初始资金比例过高说明换手偏激进。" },
+      { label: "累计净收入", value: st.ending_equity != null ? "¥" + fmt(st.ending_equity - (st.initial_capital || 0), 0) : "—", cls: st.ending_equity != null && st.ending_equity > (st.initial_capital || 0) ? "up" : "down", note: `期末权益 ¥${fmt(st.ending_equity, 0)} − 初始 ¥${fmt(st.initial_capital, 0)}（已扣全部成本）`, tip: "含义：策略全程净赚金额（扣除全部交易成本后）。口径：期末权益−初始资金，按初始 ¥50,000 整手模拟。解读：绝对金额只对本资金规模有效。" },
     ];
     $("bt-summary").innerHTML = cards.map((c) => `
       <div class="sum-card">
-        <div class="sum-label">${esc(c.label)}</div>
+        <div class="sum-label">${esc(c.label)}${c.tip ? `<span class="info-tip" tabindex="0" data-tip="${esc(c.tip)}" aria-label="指标说明">i</span>` : ""}</div>
         <div class="sum-value ${c.cls}">${esc(c.value)}</div>
         <div class="sum-note">${esc(c.note)}</div>
       </div>`).join("");
     $("bt-curve-note").textContent =
-      `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔 · 阻断买入 ${st.blocked_buys == null ? "—" : st.blocked_buys} 次 / 卖出 ${st.blocked_sells == null ? "—" : st.blocked_sells} 次；曲线每 5 个交易日采样，首日归一为 1。`;
+      `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔 · 阻断买入 ${st.blocked_buys == null ? "—" : st.blocked_buys} 次 / 卖出 ${st.blocked_sells == null ? "—" : st.blocked_sells} 次；曲线每 5 个交易日采样，首日归一为 1。` +
+      (wh && wh.available ? `当前为 AI 第 ${wh.current_round} 次调参（权重 ${wh.current_key}）。` : "");
     $("bt-split-label").textContent = st.split_date || "—";
-    $("bt-chart").innerHTML = btCurveSvg(item);
+    $("bt-chart").innerHTML = btCurveSvg(item, { pts, overlays });
+    // 期限估算条
+    const estEl = $("bt-span-est");
+    if (btState.span !== "full" && pts.length >= 4) {
+      const est = estMetrics(pts, 1);
+      const estB = estMetrics(pts, 2);
+      if (est) {
+        const excessAnn = estB ? est.ann - estB.ann : null;
+        const items = [
+          { k: `年化收益（${BT_SPAN_LABEL[btState.span]}估算）`, v: fmtSignedRatioPct(est.ann), cls: clsRatio(est.ann), n: `累计 ${fmtSignedRatioPct(est.total)}` },
+          { k: "年化超额（估）", v: excessAnn == null ? "—" : fmtSignedRatioPct(excessAnn), cls: clsRatio(excessAnn), n: `基准同窗年化 ${estB ? fmtSignedRatioPct(estB.ann) : "—"}` },
+          { k: "最大回撤（估）", v: fmtSignedRatioPct(est.mdd), cls: "", n: "按采样净值序列计" },
+          { k: "Sharpe（估）", v: fmt(est.sharpe, 2), cls: clsRatio(est.sharpe), n: `年化波动 ${fmtRatioPct(est.vol)}` },
+        ];
+        estEl.innerHTML = `<span class="est-title">${esc(BT_SPAN_LABEL[btState.span])}窗口（${esc(pts[0][0])} 起）· 按现有净值曲线截窗估算，非重新模拟</span>`
+          + items.map((c) => `<span class="est-card"><span class="est-k">${esc(c.k)}</span><b class="${c.cls}">${esc(c.v)}</b><span class="est-n">${esc(c.n)}</span></span>`).join("");
+      } else {
+        estEl.innerHTML = "";
+      }
+    } else {
+      estEl.innerHTML = "";
+    }
+    // 调参历史图例
+    const histLegendEl = $("bt-history-legend");
+    if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions)) {
+      const idxMap = wh.versions.filter((v) => v.key !== wh.current_key);
+      histLegendEl.innerHTML = wh.versions.map((v) => {
+        const isCur = v.key === wh.current_key;
+        const cls = isCur ? "strategy" : `h${idxMap.indexOf(v) + 1}`;
+        const mm = v.metrics || {};
+        return `<span><i class="lg-line ${cls}"></i>${esc(v.label)}（${esc(v.key)}） 年化 ${fmtSignedRatioPct(mm.annualized_return)}</span>`;
+      }).join("");
+    } else {
+      histLegendEl.innerHTML = "";
+    }
     btHighlightRow();
   }
 
@@ -1524,6 +1650,9 @@
     $("bt-subtitle").textContent =
       `回测 ${d.backtest_start || "—"} ~ ${d.backtest_end || "—"} · 信号在收盘生成、次日开盘成交 · 每 ${cfg.rebalance_days || "—"} 个交易日调仓 · 各池等权持有前 ${cfg.top_k || "—"} 名 · 初始资金 ¥${Number(cfg.initial_capital || 0).toLocaleString("zh-CN")}`;
     $("bt-head-chips").innerHTML = [
+      (backtest.weight_history && backtest.weight_history.available)
+        ? `<span class="chip accent">AI 调参次数 <b>第 ${backtest.weight_history.current_round} 次</b>（现行权重 ${esc(backtest.weight_history.current_key)}）</span>`
+        : "",
       `<span class="chip accent">回测区间 <b>${esc(d.backtest_start || "—")} ~ ${esc(d.backtest_end || "—")}</b></span>`,
       `<span class="chip">调仓信号 <b>${esc(d.rebalance_anchors || "—")}</b> 次</span>`,
       `<span class="chip">样本外起点 <b>${esc(d.split_date || "—")}</b></span>`,
@@ -1552,6 +1681,7 @@
           <td class="num hide-sm">${fmt(oos.sharpe, 2)}</td>
           <td class="num">${fmtSignedRatioPct(f.max_drawdown)}</td>
           <td class="num hide-sm">${fmtRatioPct(st.costs_pct)}</td>
+          <td class="num hide-sm">${st.ending_equity != null ? "¥" + fmt(st.ending_equity - (st.initial_capital || 0), 0) : "—"}</td>
         </tr>`);
       });
     });
@@ -1559,6 +1689,7 @@
         <th>池</th><th>策略</th><th class="num">全区间累计</th><th class="num">全区间年化</th><th class="num">全区间超额</th>
         <th class="num hide-sm">样本内超额</th><th class="num">样本外年化</th><th class="num">样本外超额</th>
         <th class="num hide-sm">样本外Sharpe</th><th class="num">最大回撤</th><th class="num hide-sm">成本/初始资金</th>
+        <th class="num hide-sm">累计净收入</th>
       </tr></thead><tbody>${splitRows.join("")}</tbody>`;
     $("bt-split-note").textContent =
       `按调仓日时间前 ${Math.round((Number(cfg.sample_split) || 0.6) * 100)}% 为样本内评估、后 40% 为样本外评估（${d.split_date || "—"} 起）；等权=现行配置权重；滚动 IC/IR 权重只使用信号日已实现的过去 20 日 IC，并以 50% 收缩到等权。点击上方池/策略切换，会高亮对应行。`;
@@ -1864,6 +1995,20 @@
     if (!btn) return;
     btState.strategy = btn.dataset.btStrategy;
     document.querySelectorAll("#bt-strategy-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderBtSelection();
+  });
+  $("bt-span-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-bt-span]");
+    if (!btn) return;
+    btState.span = btn.dataset.btSpan;
+    document.querySelectorAll("#bt-span-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderBtSelection();
+  });
+  $("bt-history-toggle").addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-btn[data-bt-history]");
+    if (!btn) return;
+    btState.history = btn.dataset.btHistory;
+    document.querySelectorAll("#bt-history-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
     renderBtSelection();
   });
 

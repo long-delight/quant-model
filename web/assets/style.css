@@ -681,6 +681,52 @@ select { width: auto; }
 .bt-legend b { color: var(--warn); font-weight: 600; }
 .lg-line { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 2px solid var(--accent); }
 .lg-line.bench { border-top: 1.5px dashed var(--accent-2); }
+/* v0.19：调参历史叠加曲线（第1~4轮虚线，第5轮=现行主线） */
+.bt-line-hist { fill: none; stroke-width: 1.4; opacity: 0.9; stroke-dasharray: 6 4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.bt-line-h1 { stroke: #d92d3c; }
+.bt-line-h2 { stroke: #b45309; }
+.bt-line-h3 { stroke: #7c3aed; }
+.bt-line-h4 { stroke: #db2777; }
+.lg-line.h1 { border-top: 1.5px dashed #d92d3c; }
+.lg-line.h2 { border-top: 1.5px dashed #b45309; }
+.lg-line.h3 { border-top: 1.5px dashed #7c3aed; }
+.lg-line.h4 { border-top: 1.5px dashed #db2777; }
+/* 轴标题与净值=1 刻度强调 */
+.bt-axis-title { fill: var(--muted); font-size: 10px; font-family: var(--font); }
+.bt-axis-one { fill: var(--warn); font-weight: 700; }
+/* 指标卡 ⓘ 解析提示 */
+.info-tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; margin-left: 5px; border-radius: 50%;
+  border: 1px solid var(--line-strong); color: var(--faint);
+  font-size: 9.5px; font-style: italic; font-family: var(--mono);
+  cursor: help; position: relative; vertical-align: middle; line-height: 1;
+  user-select: none;
+}
+.info-tip:hover, .info-tip:focus { border-color: var(--accent); color: var(--accent); }
+.info-tip:hover::after, .info-tip:focus::after {
+  content: attr(data-tip);
+  position: absolute; left: -8px; bottom: calc(100% + 7px); z-index: 30;
+  width: 250px; padding: 8px 10px; border-radius: 9px;
+  background: var(--panel); border: 1px solid var(--line-strong);
+  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.16);
+  color: var(--text-2); font-size: 11px; font-style: normal; font-family: var(--font);
+  line-height: 1.55; white-space: normal; text-align: left; letter-spacing: 0.2px;
+}
+/* 期限估算条 */
+.span-est { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-top: 8px; }
+.span-est:empty { display: none; }
+.est-title { flex: 1 1 100%; font-size: 11.5px; color: var(--muted); }
+.est-card {
+  display: inline-flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel-2); padding: 7px 11px; min-width: 150px;
+}
+.est-card .est-k { font-size: 11px; color: var(--muted); }
+.est-card b { font-family: var(--mono); font-size: 17px; font-weight: 600; }
+.est-card b.up { color: var(--up); }
+.est-card b.down { color: var(--down); }
+.est-card .est-n { font-size: 10.5px; color: var(--faint); }
 .bt-table { min-width: 860px; }
 .bt-table tbody tr { cursor: default; }
 .bt-table tbody tr.bt-row-active td { background: rgba(15, 118, 110, 0.075); }

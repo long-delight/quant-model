@@ -134,6 +134,9 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         concept_deep = build_concept_deep(conn, trade_date)
     market["concept_deep"] = concept_deep
     backtest = _jloads(store.get_meta(conn, "backtest_report"), {"available": False, "reason": "尚未运行回测"})
+    weight_history = _jloads(store.get_meta(conn, "weight_history"), None)
+    if weight_history and weight_history.get("available"):
+        backtest["weight_history"] = weight_history
     factor_v2 = _jloads(store.get_meta(conn, "factor_v2_report"), {"available": False, "reason": "尚未运行 v2 定义验证"})
     signals = _jloads(store.get_meta(conn, "signal_report"), {"available": False, "reason": "尚未运行个股 K 线与买卖点扫描"})
     paper = build_paper_payload(conn, signals)

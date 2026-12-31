@@ -381,6 +381,24 @@
       <div class="notice hidden" id="bt-unavailable"></div>
       <div id="bt-body" class="hidden">
         <div class="summary-grid" id="bt-summary"></div>
+      <details class="fold" id="bt-defs-fold">
+        <summary>指标解析：含义 · 计算口径 · 怎么读（点开查看全部指标说明）</summary>
+        <div class="fold-body">
+          <div class="table-wrap"><table class="data-table bt-table" id="bt-defs-table">
+            <thead><tr><th>指标</th><th>含义</th><th>计算口径</th><th>解读方式</th></tr></thead>
+            <tbody>
+              <tr><td><b>年化收益</b></td><td>策略每年平均复利收益率（几何年化）</td><td>期末净值^（245/交易日数）−1；净值已扣除佣金/印花税/过户费/滑点，含 T+1、涨跌停、停牌、整手约束</td><td>与基准年化同看；年化波动大时单看年化会高估稳定性，需配合 Sharpe 与回撤</td></tr>
+              <tr><td><b>年化超额（相对沪深300）</b></td><td>策略年化收益 − 沪深300 年化收益，衡量主动管理增量</td><td>两条净值各自几何年化后相减（非复利超额）；基准为沪深300 同区间收盘价指数</td><td>&gt;0 表示跑赢大盘；样本外超额更有参考价值（未参与调参）；信息比率 = 超额/跟踪误差，&gt;0.5 较好</td></tr>
+              <tr><td><b>最大回撤</b></td><td>净值从历史最高点跌到最低点的最大跌幅，衡量最坏情况下的亏损深度</td><td>max(1 − 净值/历史最高净值)，按交易日全序列计算，未按年化</td><td>对照自己的风险承受力：MDD −30% 意味着最坏时账户缩水三成；最长回撤持续天数表示新高等待时间</td></tr>
+              <tr><td><b>Sharpe（年化，rf=0）</b></td><td>每承担 1 单位波动换来多少收益（风险调整后收益）</td><td>年化收益 ÷ 年化波动率；日收益标准差 × √245 年化</td><td>&gt;1 优秀、0.5~1 可接受、&lt;0.5 偏弱；配合日胜率与跑赢基准日占比看一致性</td></tr>
+              <tr><td><b>样本外年化超额</b></td><td>按时间前 60%/后 40% 切分，后 40%（样本外）的年化超额，最接近真实未来表现的估计</td><td>样本外起点见净值图黄虚线；样本内用于选参数，样本外只做验证</td><td>样本外明显差于样本内 → 有过拟合嫌疑；样本外仍为正且回撤可控 → 参数可信度较高</td></tr>
+              <tr><td><b>累计交易成本</b></td><td>回测全程支付的佣金+印花税+过户费+滑点总额（按初始资金规模模拟）</td><td>逐笔成交按：佣金万2.5（最低5元，双向）+ 卖出印花税0.05% + 过户费0.001% + 滑点0.1%</td><td>成本占初始资金比例过高（&gt;50%）说明换手偏激进；换手倍数 = 全年成交额/净资产的累计倍数</td></tr>
+              <tr><td><b>累计净收入</b></td><td>策略全程净赚金额（已扣全部交易成本）</td><td>期末权益 − 初始资金；按初始资金 ¥50,000、整手约束模拟</td><td>绝对金额只对本资金规模有效；改资金规模后收益率不变但金额与整手/冲击会变化</td></tr>
+              <tr><td><b>期限估算（近3年/近4年）</b></td><td>从全期净值曲线上截取最近 N 年窗口重算的收益/回撤估计</td><td>直接截取现有 5 日采样净值序列重算几何年化/回撤/Sharpe，不重跑组合模拟</td><td>是近似值（采样+沿用历史持仓序列），用于观察策略在近年市场环境下的表现趋势，精确值以全期回测为准</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+      </details>
         <div class="card">
           <div class="bt-toolbar">
             <div>
@@ -388,6 +406,15 @@
               <p class="muted small" id="bt-curve-note">—</p>
             </div>
             <div class="bt-controls">
+              <div class="seg" id="bt-span-toggle" role="group" aria-label="回测期限">
+                <button class="seg-btn active" type="button" data-bt-span="full">全期</button>
+                <button class="seg-btn" type="button" data-bt-span="3y">近3年</button>
+                <button class="seg-btn" type="button" data-bt-span="4y">近4年</button>
+              </div>
+              <div class="seg" id="bt-history-toggle" role="group" aria-label="调参历史曲线">
+                <button class="seg-btn active" type="button" data-bt-history="off">调参历史 隐藏</button>
+                <button class="seg-btn" type="button" data-bt-history="on">叠加显示</button>
+              </div>
               <div class="seg" id="bt-pool-toggle">
                 <button class="seg-btn active" type="button" data-bt-pool="main">主板</button>
                 <button class="seg-btn" type="button" data-bt-pool="chinext">创业板</button>
@@ -399,11 +426,16 @@
               </div>
             </div>
           </div>
-          <div class="bt-chart-box"><svg id="bt-chart" viewBox="0 0 760 280" role="img" aria-label="回测净值曲线"></svg></div>
+          <div class="bt-chart-box"><svg id="bt-chart" viewBox="0 0 760 300" role="img" aria-label="回测净值曲线"></svg></div>
+          <div class="muted small bt-axis-cap" id="bt-axis-cap">
+            <b>横轴</b>：交易日（年-月-日，每 5 个交易日采样）；<b>纵轴</b>：净值倍数（归一化，首日 = 1.00，即投入 1 元的账户价值；刻度 1.28 = 累计收益 +28%，0.80 = 累计亏损 −20%）。策略与基准同一起点归一，直接对比。
+          </div>
+          <div class="span-est" id="bt-span-est"></div>
           <div class="bt-legend">
             <span><i class="lg-line strategy"></i>策略净值</span>
             <span><i class="lg-line bench"></i>沪深300</span>
             <span class="muted">样本外起点 <b id="bt-split-label">—</b>（黄色竖虚线右侧）</span>
+            <span id="bt-history-legend"></span>
           </div>
         </div>
         <div class="card">
