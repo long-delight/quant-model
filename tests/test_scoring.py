@@ -122,7 +122,7 @@ class TestScoringIntegration(unittest.TestCase):
 
         weights, rows = resolve_weights()
         self.assertEqual(len(rows), len(get_factors()))
-        self.assertEqual(len(rows), 24)
+        self.assertEqual(len(rows), 34)  # v0.17：24 基线 + 10 新增
         self.assertAlmostEqual(sum(r["weight_norm"] for r in rows), 1.0, places=4)
 
 

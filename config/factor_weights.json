@@ -1,7 +1,7 @@
 {
-  "_comment": "v0.16 第一版证据权重：weight = clip(前段(2017-05~2022-12) 5日 IC t值 / 6, 0.4, 1.8)，并做风险倾斜：low_vol 2.0、max_ret 2.0、neg_skew 1.6、amihud 0.5（控流动性风险）；方向仍由 FactorDef.direction 决定（不翻转），方向与 IC 相反的 6 个因子（volume/momentum/trend/trend_stock/price_volume/ma5_pressure_days）降到下限 0.4 而非直接翻转（翻转经回测显著变差）。weight=0 可关闭该因子；修改后重新运行 python -m quantlab score && build-web。",
-  "updated_at": "2026-12-31 18:30:00",
-  "version": "weights-v1.1",
+  "_comment": "v0.17 第二版权重（weights-v1.2）：v1.1 的 24 因子证据权重保持不变；新增因子按权重扫描（scripts/weight_scan*_v017.py）确定——limit_up_cnt=1.0（方向-1，5日IC+0.051/t=11.8，加入后收益与回撤同升）；low_downside_vol 虽 5日IC+0.038 但与 low_vol/max_ret/vol_stability 堆叠形成防御角落、扫描中拖累收益约2-4pp，默认关闭（0）可手动开启；limit_streak 5日IC 弱(+0.015/t=8.1)且1日方向相反，默认关闭。导入数据因子（fund_flow/lhb_*/margin_mood/growth/quality/concept_heat）为预备权重，待数据导入积累后按 IC 校准；未导入时权重自动不计入分母、不影响打分。回撤控制主力为回测的市场状态过滤（沪深300低于MA60时以60%现金重建仓位，BacktestConfig.regime_*）。weight=0 可关闭因子；修改后重新运行 python -m quantlab score && build-web。",
+  "updated_at": "2026-12-31 19:10:00",
+  "version": "weights-v1.2",
   "factors": {
     "position": 0.65,
     "volume": 0.4,
@@ -26,6 +26,16 @@
     "amihud": 0.5,
     "neg_skew": 1.6,
     "overnight": 0.99,
-    "low_turnover": 1.28
+    "low_turnover": 1.28,
+    "limit_up_cnt": 1.0,
+    "limit_streak": 0,
+    "low_downside_vol": 0,
+    "fund_flow": 1.0,
+    "lhb_count": 0.8,
+    "lhb_net_buy": 0.8,
+    "margin_mood": 0.8,
+    "growth": 1.0,
+    "quality": 1.0,
+    "concept_heat": 1.0
   }
 }

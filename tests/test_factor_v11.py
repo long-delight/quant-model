@@ -34,27 +34,37 @@ def bars(closes, *, high=None, low=None, open_=None, volume=None, amount=None, t
 
 
 class RegistryAndWeightsTests(unittest.TestCase):
-    def test_registry_has_24_and_new_keys(self):
-        self.assertEqual(len(get_factors()), 24)
+    def test_registry_counts_and_new_keys(self):
+        # v0.17：v1 注册 34 个（24 基线 + 10 新增）；v2 定义保持 24 个实验口径
+        self.assertEqual(len(get_factors()), 34)
         self.assertEqual(len(get_factors("v2")), 24)
         for k in NEW_KEYS:
             self.assertIn(k, REGISTRY)
             self.assertEqual(REGISTRY[k].direction, 1, f"{k} 应按正 IC 方向计分")
-        self.assertEqual([f.key for f in get_factors()], [f.key for f in get_factors("v2")])
+        # v0.17 新增：涨停/连板方向为 -1（IC 证据：低涨停频次更优）
+        for k in ("limit_up_cnt", "limit_streak"):
+            self.assertEqual(REGISTRY[k].direction, -1)
+        for k in ("low_downside_vol", "fund_flow", "lhb_net_buy", "growth", "quality", "concept_heat"):
+            self.assertEqual(REGISTRY[k].direction, 1)
+        self.assertEqual(REGISTRY["lhb_count"].direction, -1)
+        self.assertEqual(REGISTRY["margin_mood"].direction, -1)
 
     def test_planned_list_prunes_implemented_and_keeps_data_gaps(self):
         planned = {x["key"] for x in PLANNED_FACTORS}
         for k in ("vol_stability", "neg_skew20", "amihud_illiq", "overnight_momentum"):
             self.assertNotIn(k, planned)
-        # 仍缺历史数据、暂不实现的保留在规划清单
-        for k in ("fund_flow", "dragon_tiger", "fundamental", "margin_risk", "sector_catchup"):
+        # v0.17：资金流/龙虎榜/融资/财务/概念热度已实现并从规划清单移除
+        for k in ("fund_flow", "dragon_tiger", "fundamental", "margin_risk", "sector_catchup", "low_downside_vol"):
+            self.assertNotIn(k, planned)
+        # 仍缺定义/数据的保留在规划清单
+        for k in ("control", "first_board", "dragon_pullback", "size_elasticity"):
             self.assertIn(k, planned)
 
     def test_weights_config_and_v2(self):
         cfg = json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
         w = cfg["factors"]
         self.assertEqual(set(w), set(REGISTRY))
-        self.assertEqual(len(w), 24)
+        self.assertEqual(len(w), 34)
         self.assertTrue(all(float(v) >= 0 for v in w.values()))
         # 证据权重：方向与 IC 相反的 6 个因子降到下限
         for k in WEAK_KEYS:
@@ -62,9 +72,16 @@ class RegistryAndWeightsTests(unittest.TestCase):
         # 风险倾斜：低波/防彩票/低偏度高权重
         for k in ("low_vol", "max_ret", "neg_skew", "vol_stability", "pv_corr"):
             self.assertGreaterEqual(float(w[k]), 1.5, k)
-        self.assertEqual(cfg.get("version"), "weights-v1.1")
+        # v0.17：limit_up_cnt 按扫描定 1.0；防御角落因子默认关闭
+        self.assertEqual(float(w["limit_up_cnt"]), 1.0)
+        self.assertEqual(float(w["limit_streak"]), 0)
+        self.assertEqual(float(w["low_downside_vol"]), 0)
+        # 导入数据因子预备权重（未导入时自动降级）
+        for k in ("fund_flow", "lhb_count", "lhb_net_buy", "margin_mood", "growth", "quality", "concept_heat"):
+            self.assertGreater(float(w[k]), 0, k)
+        self.assertEqual(cfg.get("version"), "weights-v1.2")
         v2 = json.loads(V2_WEIGHTS_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(set(v2["factors"]), set(REGISTRY))
+        self.assertEqual(len(v2["factors"]), 24)
         self.assertTrue(all(abs(float(v) - 1.0) < 1e-9 for v in v2["factors"].values()))
         self.assertGreater(sum(float(v) for v in w.values()), 10.0)
 

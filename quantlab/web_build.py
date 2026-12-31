@@ -58,11 +58,16 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             cal_window = []
 
     meta_factors = []
+    from .imports import FACTOR_DATA_REQUIREMENTS, import_status
+
     for f in scoring.get("factor_metadata") or []:
         item = dict(f)
         w = weight_map.get(f["key"], {"weight": 1.0, "weight_norm": 1.0})
         item["weight"] = round(float(w["weight"]), 4)
         item["weight_norm"] = round(float(w["weight_norm"]), 6)
+        req = FACTOR_DATA_REQUIREMENTS.get(f["key"])
+        if req:
+            item["requires"] = dict(req)
         meta_factors.append(item)
 
     # 全量打分（紧凑字段）+ 明细（仅各池头部 eligible 标的）
@@ -147,6 +152,10 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         "lot_over_40pct": "一手金额超过账户40%（5万元账户）",
     }
 
+    try:
+        imports = import_status(conn)
+    except Exception:  # noqa: BLE001
+        imports = {}
     payload = {
         "meta": {
             "title": "大A个人量化工作台",
@@ -164,6 +173,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
             },
         },
         "factors": {"implemented": meta_factors, "planned": PLANNED_FACTORS},
+        "imports": imports,
         "scores": {
             "date": trade_date,
             "weights": weight_rows,

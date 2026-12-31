@@ -662,20 +662,263 @@ def factor_low_turnover(df: pd.DataFrame) -> float | None:
     return float(-float(to.mean()))
 
 
+# ============================ v0.17 新增因子（涨停历史 / 下行风险：纯日线可算） ============================
+
+# 25. limit_up_cnt 近60日涨停次数 -------------------------------------------------
+def _limit_pct_of(df: pd.DataFrame) -> float:
+    """板块涨停阈值（附加列 limit_pct 缺失时按主板 10% 近似）。"""
+    if "limit_pct" in df.columns:
+        v = df["limit_pct"].iloc[-1]
+        if pd.notna(v) and float(v) > 0:
+            return float(v)
+    return 0.10
+
+
+@register_factor(
+    key="limit_up_cnt",
+    label="涨停次数",
+    category="短线情绪",
+    direction=-1,
+    source="模板因子 recognition（v0.17 实现，方向按 IC 证据设定）",
+    description="近 60 日以涨停价收盘的次数（按板块涨跌幅限制阈值近似判断）；"
+    "涨停频繁的股票波动大、彩票效应强，与低回撤目标方向相反。",
+    formula="近60日 close/prev_close-1 ≥ 涨停阈值(主板/ETF 10%、创业板 20%，容差0.3pp) 的天数",
+    provisional=True,
+    min_bars=62,
+)
+def factor_limit_up_cnt(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 62:
+        return None
+    limit = _limit_pct_of(df)
+    ret = d["close"].pct_change()
+    thr = limit - 0.003
+    cnt = int(((ret >= thr) & np.isfinite(ret)).tail(60).sum())
+    return float(cnt)
+
+
+# 26. limit_streak 当前连板数 ------------------------------------------------------
+@register_factor(
+    key="limit_streak",
+    label="当前连板数",
+    category="短线情绪",
+    direction=-1,
+    source="模板因子 recognition（v0.17 实现，方向按 IC 证据设定）",
+    description="截至最新交易日的连续涨停天数（上限 10）：连板越高投机拥挤度越高，回撤风险越大。",
+    formula="从最新交易日起连续满足涨停判定的天数，上限 10",
+    provisional=True,
+    min_bars=20,
+)
+def factor_limit_streak(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 20:
+        return None
+    limit = _limit_pct_of(df)
+    ret = d["close"].pct_change()
+    thr = limit - 0.003
+    streak = 0
+    for i in range(len(d) - 1, 0, -1):
+        r = ret.iloc[i]
+        if pd.isna(r) or r < thr:
+            break
+        streak += 1
+        if streak >= 10:
+            break
+    return float(streak)
+
+
+# 27. low_downside_vol 下行半方差 ---------------------------------------------------
+@register_factor(
+    key="low_downside_vol",
+    label="下行波动",
+    category="风险",
+    direction=1,
+    source="公开参考因子（Downside Semi-variance / Sortino 类，低下行波动保护）",
+    description="近 60 日仅统计下跌日的波动（下行半标准差）取负：直接对准最大回撤目标，"
+    "上行波动不影响得分。",
+    formula="-std(min(ret,0), 60) × 100",
+    provisional=True,
+    min_bars=61,
+)
+def factor_low_downside_vol(df: pd.DataFrame) -> float | None:
+    d = _num(df)
+    if len(d) < 61:
+        return None
+    ret = d["close"].pct_change().dropna().tail(60)
+    if len(ret) < 60:
+        return None
+    downside = ret.clip(upper=0.0)
+    return float(-downside.std(ddof=0) * 100.0)
+
+
+# ============================ v0.17 新增因子（依赖导入数据，缺失时自动缺省） ============================
+
+# 28. fund_flow 主力资金流 ---------------------------------------------------------
+@register_factor(
+    key="fund_flow",
+    label="主力资金流",
+    category="资金",
+    direction=1,
+    source="模板因子 fund_flow（v0.17 实现，依赖导入数据集 moneyflow）",
+    description="近 20 日主力（超大单+大单）净流入累计占同期成交额比例；需导入 moneyflow 数据集，"
+    "未导入时本因子缺省且权重自动降级。",
+    formula="近20日 Σ主力净流入 / Σ成交额 × 100（无成交额列时退化为 Σ主力净流入）",
+    provisional=True,
+    min_bars=62,
+)
+def factor_fund_flow(df: pd.DataFrame) -> float | None:
+    net_col, amt_col = "imp_moneyflow_main_net", "imp_moneyflow_amount"
+    if net_col not in df.columns:
+        return None
+    sub = df[[net_col] + ([amt_col] if amt_col in df.columns else [])].tail(20)
+    if amt_col in sub.columns:
+        pair = sub[np.isfinite(sub[net_col]) & np.isfinite(sub[amt_col]) & (sub[amt_col] > 0)]
+        if len(pair) >= 10 and float(pair[amt_col].sum()) > 0:
+            return float(pair[net_col].sum() / pair[amt_col].sum() * 100.0)
+        return None
+    net = sub[np.isfinite(sub[net_col])][net_col]
+    if len(net) < 10:
+        return None
+    return float(net.sum())
+
+
+# 29. lhb_count 龙虎榜上榜次数 ------------------------------------------------------
+@register_factor(
+    key="lhb_count",
+    label="龙虎榜热度",
+    category="资金",
+    direction=-1,
+    source="模板因子 dragon_tiger（v0.17 实现，依赖导入数据集 lhb）",
+    description="近 120 日龙虎榜上榜次数取负：频繁上榜代表高波动与游资博弈，对低回撤组合不利。",
+    formula="-近120日上榜次数",
+    provisional=True,
+    min_bars=62,
+)
+def factor_lhb_count(df: pd.DataFrame) -> float | None:
+    col = "imp_lhb___row__"
+    if col not in df.columns:
+        return None
+    cnt = int(df[col].tail(120).notna().sum())
+    return float(cnt) if cnt > 0 else None
+
+
+# 30. lhb_net_buy 龙虎榜净买 ---------------------------------------------------------
+@register_factor(
+    key="lhb_net_buy",
+    label="龙虎榜净买",
+    category="资金",
+    direction=1,
+    source="模板因子 dragon_tiger（v0.17 实现，依赖导入数据集 lhb）",
+    description="近 20 日龙虎榜净买额累计（交易所前五席位口径，单位由导入数据决定，只用于截面排序）。",
+    formula="近20日 Σ净买额（≥1 个有效值）",
+    provisional=True,
+    min_bars=62,
+)
+def factor_lhb_net_buy(df: pd.DataFrame) -> float | None:
+    col = "imp_lhb_net_buy"
+    if col not in df.columns:
+        return None
+    v = df[col].tail(20)
+    v = v[np.isfinite(v)]
+    if len(v) < 1:
+        return None
+    return float(v.sum())
+
+
+# 31. margin_mood 融资情绪 ------------------------------------------------------------
+@register_factor(
+    key="margin_mood",
+    label="融资杠杆情绪",
+    category="风险",
+    direction=-1,
+    source="模板因子 margin_risk（v0.17 实现，依赖导入数据集 margin）",
+    description="融资余额 5 日变化率取负：杠杆资金快速加仓后往往伴随回调，追高杠杆对回撤不利。",
+    formula="-(融资余额/5日前融资余额 - 1) × 100",
+    provisional=True,
+    min_bars=62,
+)
+def factor_margin_mood(df: pd.DataFrame) -> float | None:
+    col = "imp_margin_margin_balance"
+    if col not in df.columns:
+        return None
+    s = df[col]
+    prev = s.shift(5)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        chg = np.where(prev > 0, (s / prev - 1.0) * 100.0, np.nan)
+    chg = pd.Series(chg)[np.isfinite(pd.Series(chg))]
+    if len(chg) < 1:
+        return None
+    return float(-chg.iloc[-1])
+
+
+# 32. growth 业绩增速 ------------------------------------------------------------------
+@register_factor(
+    key="growth",
+    label="业绩增速",
+    category="基本面",
+    direction=1,
+    source="模板因子 fundamental（v0.17 实现，依赖导入数据集 finance，PIT 对齐）",
+    description="最近一期已披露的净利润同比增速：增速为正且更高的公司中期风险收益比更好；"
+    "按公告日期对齐避免使用未来数据。",
+    formula="最近一期（公告日+1天起可用）净利润同比%",
+    provisional=True,
+    min_bars=62,
+)
+def factor_growth(df: pd.DataFrame) -> float | None:
+    col = "imp_finance_profit_yoy"
+    if col not in df.columns:
+        return None
+    v = df[col].iloc[-1]
+    return float(v) if pd.notna(v) else None
+
+
+# 33. quality ROE ----------------------------------------------------------------------
+@register_factor(
+    key="quality",
+    label="ROE质量",
+    category="基本面",
+    direction=1,
+    source="模板因子 fundamental（v0.17 实现，依赖导入数据集 finance，PIT 对齐）",
+    description="最近一期已披露的净资产收益率：ROE 越高盈利质量越好，熊市防御性更强。",
+    formula="最近一期（公告日+1天起可用）净资产收益率%",
+    provisional=True,
+    min_bars=62,
+)
+def factor_quality(df: pd.DataFrame) -> float | None:
+    col = "imp_finance_roe"
+    if col not in df.columns:
+        return None
+    v = df[col].iloc[-1]
+    return float(v) if pd.notna(v) else None
+
+
+# 34. concept_heat 概念热度 ---------------------------------------------------------------
+@register_factor(
+    key="concept_heat",
+    label="概念热度",
+    category="板块",
+    direction=1,
+    source="图4因子 sector_catchup（v0.17 实现，依赖概念板块历史：自动积累或导入 concept_history）",
+    description="个股所属概念板块近 5 日平均涨幅：跟踪主线热度；历史不足时缺省。",
+    formula="所属板块（board_members 映射）5日涨幅的均值",
+    provisional=True,
+    min_bars=62,
+)
+def factor_concept_heat(df: pd.DataFrame) -> float | None:
+    col = "imp_concept_history_pct_5d"
+    if col not in df.columns:
+        return None
+    v = df[col].iloc[-1]
+    return float(v) if pd.notna(v) else None
+
+
 # 计划中（尚未实现）的因子元数据：用于前端“因子清单”展示与后续排期。
 PLANNED_FACTORS: list[dict] = [
-    {"key": "recognition", "label": "辨识度", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "最大连板×30 + 涨停天数×4；窗口待校准"},
     {"key": "control", "label": "控盘度", "category": "资金", "source": "模板因子", "needs": "六维明细（截图缺失）", "note": "上表六维合成，待补定义"},
     {"key": "first_board", "label": "首板埋伏", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "近5天无板+无连板史+低位+缩量+试盘+企稳"},
     {"key": "dragon_pullback", "label": "龙回头", "category": "短线情绪", "source": "模板因子", "needs": "涨停/连板历史", "note": "≥4连板→≥2日下跌清洗→低点不破企稳，且非A杀"},
-    {"key": "fund_flow", "label": "资金流", "category": "资金", "source": "模板因子", "needs": "主力资金流历史", "note": "50 + 主力净流入(亿)×20"},
-    {"key": "dragon_tiger", "label": "龙虎榜", "category": "资金", "source": "模板因子", "needs": "龙虎榜历史", "note": "50 + 上榜次数×15 + 净买(亿)×20"},
-    {"key": "fundamental", "label": "基本面", "category": "基本面", "source": "模板因子", "needs": "财务/估值（PIT）", "note": "业绩增速 0~50 + ROE 0~25 + PE 估值 0~25"},
-    {"key": "margin_risk", "label": "杠杆风险", "category": "风险", "source": "模板因子", "needs": "融资余额历史", "note": "融资余额环比×6 + 超50亿部分×0.3（方向待定义）"},
     {"key": "size_elasticity", "label": "中小盘弹性", "category": "规模", "source": "图4因子", "needs": "市值/成交额", "note": "待定义公式"},
-            {"key": "contrarian_up", "label": "阴线洗盘度", "category": "形态", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
-    {"key": "sector_catchup", "label": "主线行业补涨", "category": "板块", "source": "图4因子", "needs": "概念板块成分/行情", "note": "需概念板块数据"},
-            {"key": "dn_vol_absorb", "label": "阴线承接", "category": "量价", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
-    {"key": "low_downside_vol", "label": "下行半方差保护", "category": "风险", "source": "图4因子", "needs": "日线（可下批）", "note": "-下行半方差"},
+    {"key": "contrarian_up", "label": "阴线洗盘度", "category": "形态", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
+    {"key": "dn_vol_absorb", "label": "阴线承接", "category": "量价", "source": "图4因子", "needs": "日线（可下批）", "note": "待定义"},
     {"key": "pos60_low", "label": "60日箱体低位", "category": "位置", "source": "图4因子", "needs": "日线", "note": "与 position 口径重叠，暂缓"},
 ]

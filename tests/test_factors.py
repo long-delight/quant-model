@@ -45,7 +45,14 @@ class TestFactorLibrary(unittest.TestCase):
         df = make_bars(closes, volume=1_000_000 * (1 + rng.normal(0, 0.2, 140)))
         vals = compute_factors(df)
         self.assertEqual(set(vals), set(REGISTRY))
+        # v0.17：导入数据因子（fund_flow/lhb_*/margin_mood/growth/quality/concept_heat）
+        # 在未导入数据时合法返回 None（权重自动降级），不要求非空
+        import_optional = {
+            "fund_flow", "lhb_count", "lhb_net_buy", "margin_mood", "growth", "quality", "concept_heat",
+        }
         for key, val in vals.items():
+            if key in import_optional:
+                continue
             self.assertIsNotNone(val, f"{key} 不应为 None")
         for key in ("position", "volume", "momentum", "volatility", "oversold"):
             self.assertGreaterEqual(vals[key], 0.0, key)

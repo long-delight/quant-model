@@ -95,6 +95,10 @@ class BacktestConfig:
     regime_band: float = 0.08
     direction_t_threshold: float = 1.96
     factor_set: str = "v1"  # v1=24因子第一版优化基线；v2=去饱和连续化+等权（实验版）
+    # v0.17 回撤控制：市场状态过滤（沪深300 收盘低于其 MA 时降低仓位）
+    regime_filter: bool = True
+    regime_ma_window: int = 60
+    regime_position_ratio: float = 0.6  # 熊市状态下调仓日投入新买入的现金比例（1.0=不过滤）
 
     def meta(self) -> dict:
         d = asdict(self)
@@ -109,6 +113,12 @@ class BacktestConfig:
                 "execution_rule": "收盘出信号，次日开盘成交；T+1；涨跌停/停牌不可成交；整手",
                 "limit_rule": "主板/ETF 10%，创业板 20%，容差0.3个百分点（用前复权开盘相对前收近似）",
                 "win_rate_rule": "周度锚点各池前5名；信号日收盘至第h个交易日收盘，等权收益减同期沪深300；超额>0为胜",
+                "regime_filter_rule": (
+                    f"沪深300收盘（T-1日）低于其 MA{self.regime_ma_window} 时视为弱市：调仓日先全部卖出，"
+                    f"再以现金的 {self.regime_position_ratio:.0%} 等权重建前5名持仓（其余留现金）"
+                    if self.regime_filter
+                    else "未启用市场状态过滤"
+                ),
             }
         )
         return d
@@ -316,6 +326,42 @@ def load_market_panel(
     raws = np.full((A, N, F), np.nan, dtype=np.float32)
     bar_count_anchor = np.zeros((A, N), dtype=np.int32)
 
+    # v0.17：预载导入数据（资金流/龙虎榜/融资/财务PIT/概念历史），缺失时因子自动缺省
+    from .imports import (
+        finance_asof_array,
+        imp_column,
+        load_finance_asof,
+        load_rows_presence,
+        load_stock_field,
+    )
+
+    imp_plans = [
+        ("moneyflow", "main_net"),
+        ("moneyflow", "amount"),
+        ("lhb", None),
+        ("lhb", "net_buy"),
+        ("margin", "margin_balance"),
+    ]
+    imp_data: dict[str, dict] = {}
+    for ds, fk in imp_plans:
+        col = imp_column(ds, fk or "__row__")
+        try:
+            data = (
+                load_stock_field(conn, ds, fk, set(codes))
+                if fk
+                else load_rows_presence(conn, ds, set(codes))
+            )
+        except Exception:  # noqa: BLE001 - 导入数据缺失不应中断回测
+            data = {}
+        if data:
+            imp_data[col] = data
+    imp_finance: dict[str, dict] = {}
+    for fk in ("profit_yoy", "roe"):
+        try:
+            imp_finance[fk] = load_finance_asof(conn, fk, set(codes))
+        except Exception:  # noqa: BLE001
+            imp_finance[fk] = {}
+
     progress(f"[回测] 载入 {N} 只标的并计算 {A} 个锚点的 {F} 个历史因子 ...")
     for j, code in enumerate(codes):
         rows = conn.execute(
@@ -337,6 +383,33 @@ def load_market_panel(
         open_[ti, j] = o
         close_[ti, j] = c
         volume_[ti, j] = v
+        # v0.17：构建该标的的导入数据附加序列（与自身 K 线逐日对齐）
+        extra: dict[str, np.ndarray] | None = None
+        if imp_data:
+            bar_dates = [r["trade_date"] for r in rows]
+            extra = {}
+            for col, data in imp_data.items():
+                m = data.get(code)
+                if not m:
+                    continue
+                a = np.full(n, np.nan, dtype=np.float64)
+                hit = False
+                for i, d in enumerate(bar_dates):
+                    v2_ = m.get(d)
+                    if v2_ is not None:
+                        a[i] = v2_
+                        hit = True
+                if hit:
+                    extra[col] = a
+            if not extra:
+                extra = None
+        for fk, asof in imp_finance.items():
+            lst = asof.get(code)
+            if lst:
+                extra = extra or {}
+                extra[imp_column("finance", fk)] = np.array(
+                    finance_asof_array(lst, [r["trade_date"] for r in rows]), dtype=np.float64
+                )
         # 锚点处的上市 K 线根数（库内近似）
         pos = np.searchsorted(ti, anchor_idx)
         pos_clip = np.clip(pos, 0, max(n - 1, 0))
@@ -346,7 +419,10 @@ def load_market_panel(
             bar_count_anchor[valid, j] = cnt[pos_clip[valid]]
         if n < 20:
             continue
-        fac = compute_factor_arrays(o, h, l, c, v, version=cfg.factor_set, amount=amt, turnover=tor)
+        fac = compute_factor_arrays(
+            o, h, l, c, v, version=cfg.factor_set, amount=amt, turnover=tor,
+            extra=extra, limit_pct=float(limit_pct[j]),
+        )
         if valid.any():
             sel = pos_clip[valid]
             for fi, key in enumerate(factor_keys):
@@ -437,11 +513,16 @@ def score_cross_section(
     pos = {k: float(w) for k, w in weights.items() if float(w) > 0 and k in keys}
     if not pos:
         pos = {k: 1.0 for k in keys}
-    total_w = sum(pos.values()) or 1.0
+    # v0.17：导入数据缺失的因子自动降级——截面上完全无值的因子不计入权重分母，
+    # 覆盖率与综合分只相对「本截面实际可用的因子」计算，未导入数据时行为退回 v0.16。
+    active = {k: w for k, w in pos.items() if np.isfinite(raw[:, keys.index(k)]).any()}
+    if not active:
+        active = pos
+    total_w = sum(active.values()) or 1.0
     avail_w = np.zeros(N, dtype=np.float64)
     wsum = np.zeros(N, dtype=np.float64)
     cnt = np.zeros(N, dtype=np.int32)
-    for key, w in pos.items():
+    for key, w in active.items():
         fi = keys.index(key)
         m = np.isfinite(raw[:, fi])
         avail_w[m] += w
@@ -449,7 +530,7 @@ def score_cross_section(
         cnt[m] += 1
     coverage = avail_w / total_w
     composite = np.where(avail_w > 0, wsum / np.maximum(avail_w, 1e-12), np.nan)
-    min_cnt = min(8, max(1, len(pos)))
+    min_cnt = min(8, max(1, len(active)))
     ok = np.isfinite(composite) & (coverage >= cfg.min_factor_coverage) & (cnt >= min_cnt) & base
 
     # 风险标记（与 scoring.py 一致）
@@ -716,13 +797,28 @@ def simulate_portfolio(
     pool: str,
     cfg: BacktestConfig,
 ) -> dict:
-    """按日模拟组合净值；targets[i] 为 schedule_ids[i] 信号日选出的代码下标。"""
+    """按日模拟组合净值；targets[i] 为 schedule_ids[i] 信号日选出的代码下标。
+
+    v0.17：可选市场状态过滤——T-1 日沪深300收盘低于其 regime_ma_window 均线时视为弱市：
+    调仓日先全部卖出，再以现金的 regime_position_ratio 重建前5名持仓，其余留现金。
+    """
     T = len(panel.calendar)
     anchor_cal = [int(panel.anchor_idx[i]) for i in schedule_ids]
     start_cal = anchor_cal[0]
     exec_map = {c + 1: i for i, c in enumerate(anchor_cal) if c + 1 < T}
     is_etf = panel.is_etf
     limit_pct = panel.limit_pct
+
+    # 市场状态：bench_close[t] < MA(regime_ma_window)[t] 为弱市（用 T-1 日状态决策，避免用未来数据）
+    bench_ma = (
+        pd.Series(panel.bench_close, dtype=float)
+        .rolling(cfg.regime_ma_window, min_periods=cfg.regime_ma_window)
+        .mean()
+        .to_numpy(dtype=float)
+    )
+    bear = panel.bench_close < bench_ma  # NaN 比较为 False，自动视为非弱市
+    bear = np.where(np.isfinite(bench_ma), bear, False)
+    regime_bear_days = int(bear[start_cal:T].sum())
 
     cash = float(cfg.initial_capital)
     holdings: dict[int, list[int]] = {}  # code_idx -> [shares, buy_calendar_idx]
@@ -736,12 +832,20 @@ def simulate_portfolio(
     blocked_sells = 0
     rebalance_count = 0
     skipped_afford = 0
+    regime_bear_rebalances = 0
 
     for t in range(start_cal, T):
         if t in exec_map:
             rebalance_count += 1
             tgt = targets[exec_map[t]]
             target_set = {int(j) for j in tgt}
+            # v0.17 市场状态过滤：T-1 日弱市 → 全部卖出，按比例重建
+            deploy_ratio = 1.0
+            if cfg.regime_filter and t >= 1 and bool(bear[t - 1]):
+                deploy_ratio = float(min(1.0, max(0.0, cfg.regime_position_ratio)))
+                regime_bear_rebalances += 1
+            if deploy_ratio < 1.0:
+                target_set = set()  # 弱市：全部卖出后再按比例重建
             open_row = panel.open_[t].astype(np.float64, copy=False)
             vol_row = panel.volume_[t].astype(np.float64, copy=False)
             prev_row = panel.prev_close[t].astype(np.float64, copy=False)
@@ -795,7 +899,7 @@ def simulate_portfolio(
                     continue
                 buyable.append(j)
 
-            alloc_cash = cash
+            alloc_cash = cash * deploy_ratio
             for j in buyable:
                 budget = alloc_cash / len(buyable)
                 px_open = float(open_row[j])
@@ -853,6 +957,8 @@ def simulate_portfolio(
         "blocked_buys": int(blocked_buys),
         "blocked_sells": int(blocked_sells),
         "skipped_affordability": int(skipped_afford),
+        "regime_bear_days": int(regime_bear_days),
+        "regime_bear_rebalances": int(regime_bear_rebalances),
         "ending_cash": float(cash),
         "start_date": dates[0] if dates else None,
         "end_date": dates[-1] if dates else None,
@@ -1302,6 +1408,18 @@ def run_backtest(
             f"ICIR {strategies[pool]['icir']['metrics']['full'].get('total_return', 0) * 100:.1f}%"
         )
 
+    # 5.5) 市场状态过滤效果对照：仅主板等权关闭过滤重跑，用于量化过滤器对回撤/收益的贡献
+    if cfg.regime_filter:
+        from dataclasses import replace as _dc_replace
+
+        cfg_nof = _dc_replace(cfg, regime_filter=False)
+        targets_nof = _compute_targets_equal(panel, comp_eq, elig_eq, sched, "main", cfg.top_k)
+        res_nof = simulate_portfolio(panel, sched, targets_nof, "main", cfg_nof)
+        strategies["main"]["equal_nofilter"] = _pack_strategy_result(res_nof, split_date, cfg)
+        progress(
+            f"        [对照] 主板等权（无状态过滤）回撤 {strategies['main']['equal_nofilter']['metrics']['full'].get('max_drawdown', 0) * 100:.1f}%"
+        )
+
     # 6) 历史胜率
     progress("[回测] 计算历史胜率（周度锚点 TopK，5/10/20 日相对沪深300）...")
     win_rate = compute_win_rates(panel, comp_eq, elig_eq, cfg.top_k, cfg)
@@ -1356,6 +1474,8 @@ def run_backtest(
         "method_notes": [
             "执行：信号在交易日收盘后生成，下一交易日开盘成交；T+1；停牌（无K线或成交量为0）与开盘涨跌停不可成交；默认每20个交易日调仓，等权持有各池前5名。",
             "调仓方式：调仓日仅卖出移出前5名的持仓，用回款等额买入新纳入标的；仍在前5名内的持仓继续持有，不强制卖出重买。组合建仓后权重随价格自然漂移，不每日再平衡。",
+            "市场状态过滤（v0.17）：T-1日沪深300收盘低于其60日均线时视为弱市，调仓日先全部卖出、再以现金的60%（regime_position_ratio 可调）等权重建前5名持仓（其余留现金）；报告附主板等权关闭过滤的对照路径。",
+            "导入数据因子（v0.17）：资金流/龙虎榜/融资/财务/概念热度因子依赖外部导入数据，缺失时该因子在本截面缺省、其权重自动不计入分母，不影响其余因子打分；财务按公告日期+1天做 PIT 对齐。",
             "成本：佣金万2.5（最低5元，双向）、卖出印花税0.05%（ETF免）、过户费0.001%（双向）、单边滑点0.1%；均计入组合成本。",
             "样本切分：按调仓日时间前60%为样本内评估区间、后40%为样本外评估区间；滚动IC/IR权重只使用当前信号日已实现的过去20日IC，并50%收缩到等权，从未使用未来收益。",
             "历史胜率：周度锚点各池前5名，信号日收盘至第h个交易日收盘的等权收益减同期沪深300；超额>0为胜；给出信号日胜率与Wilson 95%区间，并另报非重叠子样本胜率（h=10每2个锚点、h=20每4个锚点）。胜率为信号统计、未扣交易成本，且周度信号与月度组合调仓并不相同，不能直接与组合净值收益互换。",

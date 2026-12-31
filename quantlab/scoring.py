@@ -106,6 +106,15 @@ def run_scoring(
 
     factor_keys = [f.key for f in get_factors()]
     bars = bars[bars["code"].isin(set(cand["code"]))].sort_values(["code", "trade_date"])
+    # v0.17：涨停阈值列（创业板 20%，其余按 10% 近似）+ 导入数据附加列（资金流/龙虎榜/融资/财务PIT/概念）
+    pool_map = dict(zip(cand["code"], cand["pool"]))
+    bars["limit_pct"] = [0.20 if pool_map.get(str(c)) == "chinext" else 0.10 for c in bars["code"]]
+    from .imports import attach_imported_columns
+
+    try:
+        imp_added = attach_imported_columns(conn, bars, cand["code"].tolist(), trade_date)
+    except Exception:  # noqa: BLE001 - 导入数据异常不应中断打分
+        imp_added = []
     factor_rows: dict[str, dict[str, float | None]] = {}
     compute_errors = 0
     for code, g in bars.groupby("code", sort=False):
@@ -130,6 +139,11 @@ def run_scoring(
     directions = {f.key: f.direction for f in get_factors()}
     weights, weight_rows = resolve_weights()
     pos = {k: w for k, w in weights.items() if w > 0}
+    # v0.17：导入数据缺失的因子自动降级——截面上完全无值的因子不计入权重分母
+    active_pos = {k: w for k, w in pos.items() if k in raw.columns and bool(raw[k].notna().any())}
+    if not active_pos:
+        active_pos = pos
+    pos = active_pos
     total_w = sum(pos.values()) or 1.0
 
     # 按「股票池（主板+创业板合并）/ ETF 池」分别做截面标准化，保证口径可比
@@ -269,6 +283,8 @@ def run_scoring(
             for pool, row in counts.iterrows()
         },
         "compute_errors": compute_errors,
+        "imported_columns": imp_added,
+        "active_factor_count": len(pos),
         "elapsed_sec": round(time.time() - started, 1),
         "factor_metadata": factor_metadata(),
         "planned_factors": PLANNED_FACTORS,

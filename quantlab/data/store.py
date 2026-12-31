@@ -160,6 +160,31 @@ CREATE TABLE IF NOT EXISTS board_members (
 
 CREATE INDEX IF NOT EXISTS idx_board_members_code ON board_members (code);
 
+-- 导入数据集（v0.17）：用户从外部渠道（akshare / 东方财富 / 交易所）导出的 CSV，
+-- 经 CLI 或页面规范化后入库，供资金流/龙虎榜/融资/财务/概念历史等因子读取。
+CREATE TABLE IF NOT EXISTS imported_datasets (
+    name TEXT PRIMARY KEY,             -- 数据集标识：moneyflow / lhb / margin / finance / concept_history
+    label TEXT,                        -- 显示名
+    fields_json TEXT,                  -- 字段定义 JSON（key/label/aliases/unit）
+    notes TEXT,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    date_min TEXT,
+    date_max TEXT,
+    updated_at TEXT
+);
+
+-- 导入明细行：kind=stock 时 code 为 6 位代码；kind=board 时 code 为板块名。
+CREATE TABLE IF NOT EXISTS imported_data (
+    dataset TEXT NOT NULL,
+    code TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    values_json TEXT NOT NULL,         -- {"field_key": 数值或文本, ...}
+    updated_at TEXT,
+    PRIMARY KEY (dataset, code, trade_date)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_imported_data_date ON imported_data (dataset, trade_date);
+
 -- 公开新闻/公告（v0.15：多源抓取、按发布日期归档，供页面 AI 分析引用；失败保留旧数据）
 CREATE TABLE IF NOT EXISTS news_items (
     id TEXT PRIMARY KEY,             -- 稳定 id：<source_id>-<8位hash>（新闻引用格式 news:<id>）

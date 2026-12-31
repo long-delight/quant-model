@@ -24,9 +24,11 @@ class TestFactorV2(unittest.TestCase):
     def test_keys_and_directions_match_v1(self):
         v1 = {f.key: f for f in get_factors("v1")}
         v2 = {f.key: f for f in get_factors("v2")}
-        self.assertEqual(list(v1.keys()), list(v2.keys()))
-        self.assertEqual(len(v2), len(v1))
-        for k in v1:
+        # v0.17：v1 扩展为 34 个（新增导入数据因子等），v2 实验口径保持 24 个且为 v1 子集
+        self.assertEqual(len(v1), 34)
+        self.assertEqual(len(v2), 24)
+        self.assertTrue(set(v2).issubset(set(v1)))
+        for k in v2:
             self.assertEqual(v2[k].direction, v1[k].direction, f"v2 {k} 应沿用 v1 方向")
         w = json.loads(V2_WEIGHTS_PATH.read_text(encoding="utf-8"))["factors"]
         self.assertEqual(set(w), set(v2))

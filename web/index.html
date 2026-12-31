@@ -97,6 +97,7 @@
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-5"><i>05</i>盘后监控 &amp; 告警</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-6"><i>06</i>当日研判模拟</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-7"><i>07</i>涨停梯队 &amp; 连板</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="tab-8"><i>08</i>数据导入 &amp; 因子映射</button>
   </nav>
 
   <main class="content">
@@ -745,6 +746,54 @@
       <div class="notes" id="ladder-notes"></div>
     </section>
 
+    <!-- 08 数据导入 & 因子映射（v0.17） -->
+    <section class="panel" id="tab-8" role="tabpanel" aria-label="数据导入与因子映射">
+      <div class="section-head">
+        <div>
+          <h2>数据导入 &amp; 因子映射（资金流 / 龙虎榜 / 融资 / 财务 / 概念历史）</h2>
+          <p class="muted" id="imp-subtitle">导入外部数据后，对应因子在打分与回测中自动启用；未导入时因子缺省、权重自动降级，不影响现有功能。</p>
+        </div>
+        <div class="head-chips" id="imp-summary"></div>
+      </div>
+      <div class="notice">
+        <b>工作流：</b>① 从下方推荐渠道导出/下载数据 CSV → ② 在本页选择数据集并上传，完成校验与列映射预览 →
+        ③ 下载「规范化 CSV」，保存到项目目录 <code>data/imports/&lt;数据集&gt;.csv</code> →
+        ④ 执行复制好的导入命令 <code>python -m quantlab import-csv …</code> →
+        ⑤ <code>python -m quantlab refresh</code>（或 score + build-web）重建页面数据包，对应因子即参与打分；回测会读取同一批数据。
+      </div>
+      <div class="muted small" id="imp-global-msg" aria-live="polite"></div>
+      <div id="imp-datasets"></div>
+      <div class="card">
+        <h3>上传校验与规范化（浏览器本地完成，不上传服务器）</h3>
+        <div class="toolbar" style="align-items:flex-end">
+          <label class="paper-field"><span class="paper-field-label">目标数据集</span>
+            <select id="imp-dataset-select" class="ai-select">
+              <option value="moneyflow">moneyflow · 个股资金流</option>
+              <option value="lhb">lhb · 龙虎榜</option>
+              <option value="margin">margin · 融资融券</option>
+              <option value="finance">finance · 财务指标（季度）</option>
+              <option value="concept_history">concept_history · 概念板块历史</option>
+            </select></label>
+          <label class="paper-field"><span class="paper-field-label">CSV 文件（UTF-8 / GBK 兼容）</span>
+            <input id="imp-file-input" type="file" accept=".csv,text/csv" /></label>
+          <button class="btn ghost" id="imp-dl-btn" type="button" disabled>下载规范化 CSV</button>
+          <button class="btn ghost" id="imp-cmd-btn" type="button" disabled>复制导入命令</button>
+        </div>
+        <div class="muted small" id="imp-parse-msg" aria-live="polite" style="margin-top:6px"></div>
+        <div id="imp-parse-out" style="margin-top:6px"></div>
+        <div class="notes">
+          <ul>
+            <li>代码支持 <code>600000 / sh600519 / 000001.SZ / 300750</code> 等写法，统一为 6 位；日期支持 <code>2026-12-25 / 20261225</code>。</li>
+            <li>同一数据集内金额单位必须一致（因子用截面排序，单位本身不影响）；涨跌幅/比率统一为百分数（12.3 = 12.3%）。</li>
+            <li>财务数据必须提供「最新公告日期」：入库后按公告日+1 天做 PIT 对齐，避免使用未来数据；缺失时退化为报告期+45 天保守估计。</li>
+            <li>龙虎榜同一股票同日多个上榜原因会产生多行，导入按（数据集，代码，日期）去重保留一行。</li>
+            <li>概念板块历史为板块级数据：代码列填板块名称（与网站板块名一致）；也可只靠每日 <code>python -m quantlab concepts</code> 自动积累（无历史回填）。</li>
+            <li>数据不提交 GitHub 时也可使用：导入只写本地 SQLite（data/quant.db）；GitHub Actions 构建的线上页面不会包含你本机导入的数据。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
     <footer class="footer" id="footer"></footer>
   </main>
 
@@ -846,6 +895,7 @@
   <script src="assets/update.js"></script>
   <script src="assets/stock-detail.js"></script>
   <script src="assets/board-members.js"></script>
+  <script src="assets/data-import.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

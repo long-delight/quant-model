@@ -143,6 +143,91 @@ def cmd_news(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_import_csv(args: argparse.Namespace) -> int:
+    """导入外部 CSV 数据（资金流/龙虎榜/融资/财务/概念历史）到 imported_data 表。"""
+    from .imports import DATASET_SPECS, import_rows, parse_import_csv
+
+    dataset = args.dataset
+    if dataset not in DATASET_SPECS:
+        _p(f"未知数据集: {dataset}；可选: {', '.join(DATASET_SPECS)}")
+        return 2
+    field_map = {}
+    for item in args.map or []:
+        if "=" not in item:
+            _p(f"--map 格式应为 字段=CSV列名，收到: {item}")
+            return 2
+        k, v = item.split("=", 1)
+        field_map[k.strip()] = v.strip()
+
+    files: list = []
+    if args.file:
+        files.extend(args.file)
+    if args.dir:
+        d = Path(args.dir)
+        if d.exists():
+            files.extend(sorted(p for p in d.glob("*.csv")))
+    if not files:
+        _p("请通过 --file 或 --dir 指定要导入的 CSV 文件")
+        return 2
+
+    conn = store.connect(DB_PATH)
+    try:
+        store.init_db(conn)
+        total = 0
+        for fp in files:
+            path = Path(fp)
+            if not path.exists():
+                _p(f"[跳过] 文件不存在: {path}")
+                continue
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            try:
+                parsed = parse_import_csv(DATASET_SPECS[dataset], text, field_map or None)
+            except ValueError as e:
+                _p(f"[失败] {path.name}: {e}")
+                continue
+            if args.dry_run:
+                _p(
+                    f"[dry-run] {path.name}: 校验通过 {parsed['stats']['imported']} 行"
+                    f"（CSV {parsed['stats']['csv_rows']} 行，缺代码 {parsed['stats']['skipped_code']}，"
+                    f"缺日期 {parsed['stats']['skipped_date']}，缺必需列值 {parsed['stats']['skipped_required']}）；"
+                    f"列映射: {parsed['mapping']}"
+                )
+                if parsed["errors"]:
+                    _p("  警告: " + "; ".join(parsed["errors"][:5]))
+                total += parsed["stats"]["imported"]
+                continue
+            n = import_rows(conn, dataset, parsed["rows"])
+            total += n
+            _p(f"[导入] {path.name}: {n} 行入库（数据集 {dataset}）")
+            if parsed["errors"]:
+                _p("  警告: " + "; ".join(parsed["errors"][:5]))
+        st = store.get_meta(conn, "import_status")
+        _p(f"完成：共 {total} 行（{'dry-run 未入库' if args.dry_run else '已入库'}）")
+        return 0
+    finally:
+        conn.close()
+
+
+def cmd_import_status(args: argparse.Namespace) -> int:
+    """查看导入数据集覆盖状态。"""
+    from .imports import import_status
+
+    conn = store.connect(DB_PATH)
+    try:
+        st = import_status(conn)
+        for name, s in st.items():
+            _p(
+                f"{name}（{s['label']}）: {s['rows']} 行, 日期 {s['date_min'] or '-'} ~ {s['date_max'] or '-'}"
+                f"；因子 {','.join(s['factors']) or '-'}"
+            )
+            for f in s["fields"]:
+                _p(f"  - {f['key']} ({f['label']}): {f['rows']} 行{' [必需]' if f['required'] else ''}")
+        _p(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != "sources"} for k, v in st.items()}, ensure_ascii=False, default=str))
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     conn = store.connect(DB_PATH)
     try:
@@ -629,6 +714,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("update", help="仅更新行情数据（支持中断续跑）")
     add_update_args(p)
     p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("import-csv", help="导入外部 CSV 数据（资金流/龙虎榜/融资/财务/概念历史）供因子使用")
+    p.add_argument("--dataset", required=True, help="数据集: moneyflow / lhb / margin / finance / concept_history")
+    p.add_argument("--file", action="append", help="CSV 文件路径（可重复）")
+    p.add_argument("--dir", help="扫描目录下全部 *.csv")
+    p.add_argument("--map", action="append", help="字段=CSV列名 映射（可重复，覆盖内置别名）")
+    p.add_argument("--dry-run", action="store_true", help="只校验不入库")
+    p.set_defaults(func=cmd_import_csv)
+
+    p = sub.add_parser("import-status", help="查看导入数据集覆盖状态")
+    p.set_defaults(func=cmd_import_status)
 
     p = sub.add_parser("score", help="仅运行多因子打分")
     p.set_defaults(func=cmd_score)

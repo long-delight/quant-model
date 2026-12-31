@@ -1230,3 +1230,12 @@ a.ai-news-title:hover { color: var(--accent); text-decoration: underline; }
   .ai-news-id { display: none; }
   .modal.ai-modal { width: 100%; }
 }
+
+/* ============ v0.17 数据导入 & 因子映射（Tab 08） ============ */
+.imp-card .imp-grid { display: grid; grid-template-columns: minmax(260px, 1.1fr) minmax(220px, 1fr); gap: 14px; }
+@media (max-width: 860px) { .imp-card .imp-grid { grid-template-columns: 1fr; } }
+.imp-fields-table th, .imp-fields-table td { font-size: 12px; padding: 4px 8px; }
+.imp-src { margin: 6px 0 0 16px; padding: 0; font-size: 12px; color: var(--muted); line-height: 1.7; }
+.imp-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.imp-stats { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.imp-card p code, .notice code { background: var(--accent-soft); border-radius: 4px; padding: 0 4px; }

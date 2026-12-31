@@ -97,8 +97,14 @@ def compute_factor_arrays(
     version: str = "v1",
     amount: np.ndarray | None = None,
     turnover: np.ndarray | None = None,
+    extra: dict[str, np.ndarray | None] | None = None,
+    limit_pct: float = 0.10,
 ) -> dict[str, np.ndarray]:
-    """对单只标的逐日计算全部已注册因子。version='v2' 时计算去饱和连续化的 v2 定义。"""
+    """对单只标的逐日计算全部已注册因子。version='v2' 时计算去饱和连续化的 v2 定义。
+
+    extra：v0.17 导入数据因子所需的附加序列（键为 imp_<dataset>_<field>，与个股 K 线逐日对齐），
+    缺失的键视为全 NaN（对应因子缺省）。limit_pct：该标的涨停阈值（创业板 0.20）。
+    """
     if str(version).lower() in ("v2", "2"):
         from .factors.library_v2 import compute_factor_arrays_v2
 
@@ -367,6 +373,96 @@ def compute_factor_arrays(
         m20 = pd.Series(to, dtype=float).rolling(20, min_periods=20).mean().to_numpy()
         arr = -m20
     out["low_turnover"] = arr
+
+    # ======================= v0.17 新增因子 =======================
+    # 25) limit_up_cnt：近60日涨停收盘次数（按板块阈值近似）
+    ret = _empty(n)
+    if n > 1:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ret[1:] = np.where(close[:-1] > 0, close[1:] / close[:-1] - 1.0, np.nan)
+    thr = float(limit_pct) - 0.003
+    lu = np.isfinite(ret) & (ret >= thr)
+    lu_cnt = _roll_sum(lu.astype(float), 60)
+    out["limit_up_cnt"] = np.where(np.isfinite(lu_cnt), lu_cnt, np.nan)
+
+    # 26) limit_streak：当前连续涨停天数（上限10）
+    idx = np.arange(n)
+    last_not_lu = np.maximum.accumulate(np.where(~lu, idx, -1))
+    streak = np.minimum(idx - last_not_lu, 10).astype(float)
+    if n:
+        streak[np.isnan(ret)] = np.nan
+        streak[0] = np.nan
+    out["limit_streak"] = streak
+
+    # 27) low_downside_vol：近60日下行半标准差取负
+    downside = np.where(np.isfinite(ret), np.minimum(ret, 0.0), np.nan)
+    dvol = (
+        pd.Series(downside, dtype=float)
+        .rolling(60, min_periods=60)
+        .std(ddof=0)
+        .to_numpy(dtype=float)
+    )
+    out["low_downside_vol"] = -dvol * 100.0
+
+    # ---- 导入数据因子（extra 缺失时保持全 NaN，权重自动降级） ----
+    ex = extra or {}
+
+    def _ex(key: str) -> np.ndarray:
+        a = ex.get(key)
+        if a is None:
+            return _empty(n)
+        a = np.asarray(a, dtype=np.float64)
+        return a if len(a) == n else _empty(n)
+
+    def _roll_valid(x: np.ndarray, w: int, min_valid: int) -> np.ndarray:
+        """滚动窗口内有限值求和，有限值个数 < min_valid 时为 NaN。"""
+        fin = np.isfinite(x)
+        s = _roll_sum(np.where(fin, x, 0.0), w)
+        c = _roll_sum(fin.astype(float), w)
+        return np.where(np.isfinite(s) & (c >= min_valid), s, np.nan)
+
+    # 28) fund_flow：近20日 Σ主力净流入 / Σ成交额 ×100（无成交额时 Σ净流入）
+    net = _ex("imp_moneyflow_main_net")
+    amt_i = _ex("imp_moneyflow_amount")
+    has_amt = np.isfinite(amt_i).any()
+    if has_amt:
+        pair = np.isfinite(net) & np.isfinite(amt_i) & (amt_i > 0)
+        s_net = _roll_sum(np.where(pair, net, 0.0), 20)
+        s_amt = _roll_sum(np.where(pair, amt_i, 0.0), 20)
+        c = _roll_sum(pair.astype(float), 20)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out["fund_flow"] = np.where(
+                np.isfinite(s_net) & np.isfinite(s_amt) & (c >= 10) & (s_amt > 0),
+                s_net / s_amt * 100.0,
+                np.nan,
+            )
+    else:
+        out["fund_flow"] = _roll_valid(net, 20, 10)
+
+    # 29) lhb_count：近120日上榜次数取负方向由打分处理（raw=次数）
+    lhb_row = _ex("imp_lhb___row__")
+    c120 = _roll_sum(np.isfinite(lhb_row).astype(float), 120)
+    out["lhb_count"] = np.where(np.isfinite(c120) & (c120 > 0), c120, np.nan)
+
+    # 30) lhb_net_buy：近20日累计净买额（≥1 个有效值）
+    lhb_nb = _ex("imp_lhb_net_buy")
+    out["lhb_net_buy"] = _roll_valid(lhb_nb, 20, 1)
+
+    # 31) margin_mood：融资余额5日前变化率取负（最近一个有效值前向填充）
+    mg = _ex("imp_margin_margin_balance")
+    prev5 = _shift(mg, 5)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        chg = np.where(np.isfinite(mg) & np.isfinite(prev5) & (prev5 > 0), (mg / prev5 - 1.0) * 100.0, np.nan)
+    out["margin_mood"] = -pd.Series(chg, dtype=float).ffill().to_numpy(dtype=float)
+
+    # 32/33) growth / quality：PIT as-of 最新披露值（extra 已按 as-of 对齐）
+    for key, exkey in (("growth", "imp_finance_profit_yoy"), ("quality", "imp_finance_roe")):
+        a = _ex(exkey)
+        out[key] = a.copy()
+
+    # 34) concept_heat：所属概念板块近5日涨幅均值（最近一个有效值）
+    ch = _ex("imp_concept_history_pct_5d")
+    out["concept_heat"] = ch.copy()
 
     # 按各因子声明的 min_bars 截断（与 compute_factors 的 len(df) < min_bars 一致）
     for f in get_factors():
