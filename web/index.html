@@ -718,7 +718,7 @@
           <div class="head-chips" id="ai-local-chips"></div>
         </div>
         <div class="notice" id="ai-local-remote-note" style="margin-bottom:10px">
-          <b>安全边界：</b>API Key 只保存在你的浏览器（默认当前标签页 <code>sessionStorage</code>；勾选「加密记住」时为 PBKDF2 + AES-GCM 密文，磁盘无明文），<strong>不上传 GitHub、不写入仓库/页面数据包/日志</strong>；浏览器只直连你填写的 AI 供应商地址。所有生成/分析/提案请求都会自动注入《AI 研究协议》系统提示词并按协议校验输出；AI 仅提案，不自动应用、不写库、不改代码。怀疑密钥泄露请到供应商控制台作废重发。
+          <b>安全边界：</b>API Key 只保存在你的浏览器（默认当前标签页 <code>sessionStorage</code>；勾选「加密记住」时为 PBKDF2 + AES-GCM 密文，磁盘无明文），<strong>不上传 GitHub、不写入仓库/页面数据包/日志</strong>；浏览器只直连你填写的 AI 供应商地址。本机（file:// / localhost）与线上 https 页面均可用；线上页面密钥保存方式相同，但页面本身公开可访问，安全性略弱于纯本机环境——请勿在共享/公共设备保存密钥。所有生成/分析/提案请求都会自动注入《AI 研究协议》系统提示词并按协议校验输出；AI 仅提案，不自动应用、不写库、不改代码。怀疑密钥泄露请到供应商控制台作废重发。
         </div>
         <div id="ai-local-body">
           <div class="toolbar ai-actions" style="margin-bottom:8px">

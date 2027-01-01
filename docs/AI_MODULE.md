@@ -234,18 +234,18 @@ python -m pytest tests/test_ai.py tests/test_ai_security.py -q
 - AI 分析结果尚未接入任何 UI 或报告（后续可按「新任务 + 本地生成报告」方式接入，默认仍不自动调参）。
 - 接口为同步单次调用；如需批量分析，由调用方自行串行控制频率与预算。
 
-## 9. 网页本地入口（v0.11，仅本机可见；浏览器直连）
+## 9. 网页本地入口（v0.11；v0.21.1 起线上 https 页面也开放；浏览器直连）
 
-用户在网页里找不到"输入 API key 的入口"——此前 v0.10 只做了本地 CLI。v0.11 起在 **Tab5「盘后监控 & 告警」** 底部新增「AI 盘后复盘摘要（本地直连 · 可选）」卡片，但**只在本地页面显示**：
+用户在网页里找不到"输入 API key 的入口"——此前 v0.10 只做了本地 CLI。v0.11 起在 **Tab5「盘后监控 & 告警」** 底部新增「AI 盘后复盘摘要（本地直连 · 可选）」卡片；v0.21.1 起**线上 https 页面（GitHub Pages）也开放 AI 功能**（密钥仅存本浏览器，安全性略弱于本机）：
 
 | 打开方式 | 是否显示 AI 输入框 / 调用 AI | 说明 |
 |---|---|---|
 | `python -m quantlab serve` → `http://127.0.0.1:8765` | ✅ 显示 | 默认只监听 `127.0.0.1`；本机使用 |
 | 直接双击 `web/index.html`（`file://`） | ✅ 显示 | 本地文件，无服务器 |
-| 线上 GitHub Pages（`long-delight.github.io`） | ❌ 不显示，只显示"仅本机可用"说明 | 公开页面不提供密钥输入、不调用 AI |
-| 局域网 IP（如 `http://192.168.x.x:8765`，手机访问 `serve --host 0.0.0.0`） | ❌ 不显示 | 非 localhost/127.0.0.1 一律视为非本地，避免同网段可调用 |
+| 线上 GitHub Pages（`long-delight.github.io`，https） | ✅ 显示（v0.21.1 起） | 密钥只存本浏览器（sessionStorage/加密保险库），不上传仓库；公开页面安全性略弱于本机，勿在共享设备保存密钥 |
+| 局域网 IP（如 `http://192.168.x.x:8765`，手机访问 `serve --host 0.0.0.0`） | ❌ 不显示 | 明文 http 非本地页面不发起 AI 请求 |
 
-判定逻辑在 `web/assets/ai-local.js` 的 `isLocalLocation()`：`protocol === "file:"` 或 hostname ∈ `{localhost, 127.0.0.1, [::1], ::1}`。
+判定逻辑在 `web/assets/ai-local.js`：`isLocalLocation()`（`protocol === "file:"` 或 hostname ∈ `{localhost, 127.0.0.1, [::1], ::1}`）保留用于环境标识；功能门控改用 `isAiAllowedLocation()`（在 `isLocalLocation` 基础上放行 `https:`）。
 
 **使用步骤**：Tab5 → 滚到底部「AI 盘后复盘摘要（本地直连 · 可选）」→ 填 API Key / Base URL（默认 `https://api.deepseek.com/v1`）/ 模型（默认 `deepseek-chat`）→「保存设置」→「测试连接」→「生成 AI 盘后复盘摘要」。
 

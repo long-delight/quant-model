@@ -92,6 +92,21 @@ test("isLocalLocation：仅 file://、localhost、127.0.0.1、[::1] 为本地", 
   assert.strictEqual(AI.isLocalLocation(null), false);
 });
 
+test("isAiAllowedLocation：v0.21.1 起线上 https 页面也开放 AI（http 非本地仍禁止）", () => {
+  // 本机环境一律放行
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "file:", hostname: "" }), true);
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "http:", hostname: "localhost" }), true);
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "http:", hostname: "127.0.0.1" }), true);
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "http:", hostname: "[::1]" }), true);
+  // 线上 https 页面放行（密钥仅存本浏览器）
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "https:", hostname: "long-delight.github.io" }), true);
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "https:", hostname: "localhost.example.com" }), true);
+  // 明文 http 非本地域名仍禁止
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "http:", hostname: "192.168.1.5" }), false);
+  assert.strictEqual(AI.isAiAllowedLocation({ protocol: "http:", hostname: "example.com" }), false);
+  assert.strictEqual(AI.isAiAllowedLocation(null), false);
+});
+
 test("normalizeSettings / validateSettings", () => {
   const d = AI.normalizeSettings(null);
   assert.strictEqual(d.base_url, AI.DEFAULTS.base_url);

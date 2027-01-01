@@ -3851,8 +3851,12 @@
     if (sub) sub.textContent = `AI 协议 v${aiProtoVer()} · 密钥 ${aiHasKey() ? aiMask(s.api_key) : (aiState.storageMode === "vault_locked" && aiState.vaultMeta ? aiState.vaultMeta.mask : "未配置")} · 模型 ${s.model || "—"} · 存储：${storeText}${aiState.status.kind === "error" ? " · 最近连接失败" : ""}`;
     const chips = $("ai-local-chips");
     if (chips) {
+      const envChip = (LocalAI && LocalAI.isLocalLocation())
+        ? '<span class="chip">本机环境</span>'
+        : '<span class="chip warn">线上模式 · 密钥仅存本浏览器</span>';
       chips.innerHTML = [
         aiHasKey() ? '<span class="chip accent">AI 已就绪</span>' : '<span class="chip">AI 未连接</span>',
+        envChip,
         `<span class="chip">协议 <b>v${esc(aiProtoVer())}</b></span>`,
         `<span class="chip">密钥 <b>${esc(aiHasKey() ? aiMask(s.api_key) : "未设置")}</b></span>`,
         `<span class="chip">模型 <b>${esc(s.model || "—")}</b></span>`,
@@ -4658,12 +4662,12 @@
     autoState.remoteLedger = aoReadJson(AO.KEYS.remoteLedger) || null;
   }
 
-  function aoLocalOk() { return !!(LocalAI && LocalAI.isLocalLocation()); }
-  function aoAiReady() { return !!(AO && LocalAI && AIProto && aoLocalOk() && aiHasKey()); }
+  function aoAiOk() { return !!(LocalAI && LocalAI.isAiAllowedLocation()); }
+  function aoAiReady() { return !!(AO && LocalAI && AIProto && aoAiOk() && aiHasKey()); }
 
   function aoPrereqText() {
     if (!AO) return { ok: false, tone: "error", text: "AI 运维组件未加载（缺少 assets/ai-ops.js）" };
-    if (!aoLocalOk()) return { ok: false, tone: "warn", text: "仅本机页面可用：AI 密钥只保存在本机浏览器（file:// 或 localhost），线上页面不保存密钥、不发起 AI 请求。" };
+    if (!aoAiOk()) return { ok: false, tone: "warn", text: "当前页面环境不支持 AI：请使用 https 线上页面、本机 file:// 或 localhost 打开。" };
     if (!LocalAI || !AIProto) return { ok: false, tone: "error", text: "AI 组件未加载（ai-local.js / ai-protocol.js）" };
     if (aiState.storageMode === "vault_locked" && !aiHasKey()) return { ok: false, tone: "warn", text: "密钥已加密保存待解锁：点击右上角「AI添加」输入口令解锁后可用。" };
     if (!aiHasKey()) return { ok: false, tone: "warn", text: "未配置 AI API Key：点击右上角「AI添加」填写并测试连接后可用。" };
@@ -4680,7 +4684,7 @@
     const pre = aoPrereqText();
     tog.checked = !!autoState.enabled;
     if (stateEl) stateEl.textContent = autoState.enabled ? "运行中" : "已关闭";
-    tog.disabled = !AO || !aoLocalOk();
+    tog.disabled = !AO || !aoAiOk();
     if (refreshBtn) {
       refreshBtn.disabled = !!autoState.busy;
       refreshBtn.textContent = autoState.busy ? (autoState.busyKind === "auto" ? "自动分析中…" : "刷新分析中…") : "立即刷新行情";
@@ -4801,7 +4805,7 @@
     const trigger = o.trigger || "manual";
     if (!AO) return;
     const pre = aoPrereqText();
-    if (!pre.ok) { autoState.lastError = pre.text; aoRenderAutoBar(); if (pre.tone === "warn" && aoLocalOk()) aiOpenAccess(true); return; }
+    if (!pre.ok) { autoState.lastError = pre.text; aoRenderAutoBar(); if (pre.tone === "warn" && aoAiOk()) aiOpenAccess(true); return; }
     if (autoState.busy) { autoState.lastError = "已有分析任务在进行中，请等待本次完成（防重复触发）"; aoRenderAutoBar(); return; }
     if (aiState.busy) { autoState.lastError = "AI 正在执行其他任务（复盘/提案），请稍后再试"; aoRenderAutoBar(); return; }
     if (trigger === "manual" && Date.now() - autoState.lastManualAt < 8000) { autoState.lastError = "刚刚已触发过手动刷新，请稍候再试"; aoRenderAutoBar(); return; }
@@ -4928,7 +4932,7 @@
     const o = opts || {};
     if (!AO) return false;
     if (on) {
-      if (!aoLocalOk()) { autoState.lastError = "自动分析仅在本机页面可用（AI 密钥保存在本机浏览器）"; aoRenderAutoBar(); return false; }
+      if (!aoAiOk()) { autoState.lastError = "当前页面环境不支持 AI：请使用 https 线上页面、本机 file:// 或 localhost 打开"; aoRenderAutoBar(); return false; }
       if (!LocalAI || !AIProto || !aiHasKey()) {
         autoState.lastError = (aiState.storageMode === "vault_locked") ? "密钥待解锁：请先在「AI添加」输入口令解锁" : "尚未配置 API Key：请先在「AI添加」填写并测试连接";
         aoRenderAutoBar();
@@ -5015,7 +5019,7 @@
     const pre = aoPrereqText();
     if (!pre.ok) {
       autoState.lastError = pre.text; aoRenderAutoBar();
-      if (pre.tone === "warn" && aoLocalOk()) aiOpenAccess(true);
+      if (pre.tone === "warn" && aoAiOk()) aiOpenAccess(true);
       return;
     }
     if (autoState.busy) { autoState.lastError = "已有分析任务在进行中，请稍候（防重复触发）"; aoRenderAutoBar(); return; }
@@ -5235,7 +5239,7 @@
   }
   function aiTunePrereq() {
     if (!AO || !LocalAI || !AIProto) return { ok: false, msg: "AI 组件未加载，请刷新页面或重新构建站点" };
-    if (!aoLocalOk()) return { ok: false, msg: "AI 调参仅在本机页面可用（AI 密钥只保存在本机浏览器）" };
+    if (!aoAiOk()) return { ok: false, msg: "当前页面环境不支持 AI：请使用 https 线上页面、本机 file:// 或 localhost 打开" };
     if (aiState.storageMode === "vault_locked" && !aiHasKey()) return { ok: false, msg: "密钥已加密保存待解锁：请先在「AI添加」输入口令解锁", unlock: true };
     if (!aiHasKey()) return { ok: false, msg: "尚未配置 AI API Key：请先点击右上角「AI添加」填写并测试连接", unlock: true };
     if (aiState.busy) return { ok: false, msg: "AI 正在执行其他任务（复盘/提案/自动分析），请稍后再试" };
@@ -5654,7 +5658,7 @@
   // ---- 初始化与事件绑定 ----
   function aoOnKeyChanged() {
     aoRenderAutoBar();
-    if (autoState.enabled && AO && aoLocalOk() && aiHasKey()) aoTick();
+    if (autoState.enabled && AO && aoAiOk() && aiHasKey()) aoTick();
     if (autoState.dialog === null) return;
   }
 

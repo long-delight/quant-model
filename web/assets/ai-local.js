@@ -1,12 +1,16 @@
-/* 本地页面 AI 桥（local-ai-v1）
- * 只在「本地页面」生效：file:// 打开，或 http://localhost / 127.0.0.1 / [::1]（例如 python -m quantlab serve）。
- * 线上公开页面（GitHub Pages 等非本地域名）不显示入口、不发起任何 AI 请求（由 app.js 用 isLocalLocation 判断）。
+/* AI 浏览器直连桥（local-ai-v1，v0.21.1 起线上 https 页面也开放）
+ * 可用环境：file:// 打开、http://localhost / 127.0.0.1 / [::1]（python -m quantlab serve）、
+ * 以及 https:// 线上页面（GitHub Pages 等）。http 非本地域名不开放。
  *
  * 安全约定：
- * - API 密钥只保存在本机浏览器 localStorage（key: quantlab.ai.ui.v1），不上传、不写库、不进 bundle/源码/仓库；
- * - 浏览器直接请求用户填写的 OpenAI 兼容 API 地址（默认 DeepSeek；已确认其 CORS 允许 localhost 与 file:// 的 Origin: null）；
+ * - API 密钥只保存在你当前浏览器的 sessionStorage（默认）或加密保险库（localStorage 仅密文），
+ *   按页面来源分存，不上传、不写库、不进 bundle/源码/仓库；
+ * - 浏览器直接请求用户填写的 OpenAI 兼容 API 地址（默认 DeepSeek；已确认其 CORS 允许 localhost、
+ *   file:// 的 Origin: null 与 https 页面来源）；
+ * - 线上公开页面的密钥保存与本机方案同等（仅本浏览器），但页面本身是公开可访问的，
+ *   安全性略弱于纯本机环境：请勿在共享/公共设备上保存密钥；
  * - 所有错误文本经 redact() 去除密钥；不 console.log 密钥；不在 URL 里带密钥；
- * - 请仅在本机个人设备使用；共享电脑/公共设备不要保存密钥；怀疑泄露请到供应商控制台作废重发。
+ * - 怀疑泄露请到供应商控制台作废重发。
  * 本文件同时支持浏览器（window.LocalAI）与 Node（module.exports）以便单测。
  */
 (function (root, factory) {
@@ -73,6 +77,17 @@
     if (l.protocol === "file:") return true;
     const host = String(l.hostname || "").toLowerCase();
     return Object.prototype.hasOwnProperty.call(LOCAL_HOSTS, host);
+  }
+
+  /**
+   * AI 功能可用的页面环境：file://、本机 localhost 系、以及 https 线上页面（密钥仅存本浏览器）。
+   * http 非本地域名不开放（明文页面不发起 AI 请求）。
+   */
+  function isAiAllowedLocation(loc) {
+    const l = loc || (typeof window !== "undefined" ? window.location : null);
+    if (!l) return false;
+    if (l.protocol === "https:") return true;
+    return isLocalLocation(l);
   }
 
   function maskKey(key) {
@@ -478,6 +493,7 @@
     SUMMARY_FIELDS: SUMMARY_FIELDS,
     SYSTEM_PROMPT: SYSTEM_PROMPT,
     isLocalLocation: isLocalLocation,
+    isAiAllowedLocation: isAiAllowedLocation,
     normalizeSettings: normalizeSettings,
     validateSettings: validateSettings,
     maskKey: maskKey,
