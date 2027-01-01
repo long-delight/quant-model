@@ -198,15 +198,28 @@
     }
   }
 
+  async function listWorkflowRuns(workflow, opts) {
+    var wf = encodeURIComponent(String(workflow || REPO.workflow));
+    var data = await ghRequest(apiUrl("/actions/workflows/" + wf + "/runs?per_page=15"), opts);
+    return (data && Array.isArray(data.workflow_runs)) ? data.workflow_runs : [];
+  }
+
   async function listRuns(opts) {
     var data = await ghRequest(apiUrl("/actions/runs?per_page=15"), opts);
     return (data && Array.isArray(data.workflow_runs)) ? data.workflow_runs : [];
   }
 
-  async function dispatchUpdate(opts) {
-    var url = apiUrl("/actions/workflows/" + REPO.workflow + "/dispatches");
-    await ghRequest(url, opts, { method: "POST", body: { ref: (opts && opts.ref) || REPO.ref } });
+  async function dispatchWorkflow(workflow, inputs, opts) {
+    var wf = encodeURIComponent(String(workflow || REPO.workflow));
+    var url = apiUrl("/actions/workflows/" + wf + "/dispatches");
+    var body = { ref: (opts && opts.ref) || REPO.ref };
+    if (inputs && typeof inputs === "object") body.inputs = inputs;
+    await ghRequest(url, opts, { method: "POST", body: body });
     return true;
+  }
+
+  async function dispatchUpdate(opts) {
+    return dispatchWorkflow(REPO.workflow, null, opts);
   }
 
   async function getRun(runId, opts) {
@@ -784,6 +797,8 @@
     redact: redact,
     mapHttpError: mapHttpError,
     listRuns: listRuns,
+    listWorkflowRuns: listWorkflowRuns,
+    dispatchWorkflow: dispatchWorkflow,
     dispatchUpdate: dispatchUpdate,
     getRun: getRun,
     getJobs: getJobs,

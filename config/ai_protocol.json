@@ -10,7 +10,8 @@
     "allowed_tasks": [
       "daily_review：盘后复盘摘要（内容生成）",
       "factor_proposal：因子权重/开关调整提案（只提案，不生效）",
-      "freeform：研究性问答（分析，不荐股）"
+      "freeform：研究性问答（分析，不荐股）",
+      "market_brief：自动市场分析（实时行情 + 消息 → 分析 / 报告 / 建议）"
     ],
     "decision_authority": "AI 只输出分析、内容与提案（status=proposed）；任何因子/参数调整必须依次经过硬约束校验、离线滚动样本外回测与用户确认后才可生效，AI 不得直接修改代码、公式、数据库、权重文件或发起交易。",
     "forbidden_roles": [
@@ -269,7 +270,8 @@
           "compliance"
         ]
       },
-      "max_proposals": 5
+      "max_proposals": 5,
+      "max_payload_chars": 14000
     },
     "freeform": {
       "title": "研究性问答（分析）",
@@ -278,6 +280,36 @@
         "返回纯文本（≤1200 字），简体中文；事实性内容注明所依据的字段路径或 news:<id>；缺数据必须说明；结尾附：「本内容仅基于给定数据的研究说明，不构成投资建议」。"
       ],
       "max_chars": 1200
+    },
+    "market_brief": {
+      "title": "自动市场分析（实时行情 + 消息 → 分析 / 报告 / 建议）",
+      "objective": "在 09:00 / 12:40 / 14:30 / 21:00 等时点，基于页面抓取的每 5 分钟实时行情快照（指数、涨跌家数、领涨/领跌板块、7x24 快讯）、最近交易日复盘数据与公开新闻公告，输出该时点的市场分析、关键要点、关注建议与风险提示。",
+      "required_input": [
+        "as_of",
+        "realtime"
+      ],
+      "output_spec": [
+        "只返回一个 JSON 对象（不要输出 JSON 之外文字），字段：",
+        "- summary：字符串，≤180 字，概括当前时点市场状态、情绪与主要线索；",
+        "- key_points：字符串数组，3~6 条，每条 ≤90 字，必须是数据中可见的客观事实；",
+        "- suggestions：字符串数组，1~5 条，每条 ≤90 字，属于研究性关注点/跟踪清单/风险应对提示（不得是买卖指令、目标价、仓位建议、个股推荐或收益承诺）；",
+        "- risks：字符串数组，≤4 条，风险或不确定性；",
+        "- data_gaps：字符串数组，≤4 条，数据缺口或口径限制（如非交易时段行情为最近交易日快照、快讯来源有限等）；",
+        "- citations：数组，最多 12 条，每条 {\"claim\":\"≤50字结论\",\"refs\":[\"news:<id>\",\"realtime.indices[0].pct\"]}，refs 必须是本次 payload 中真实存在的路径或 news id；若完全没有可引用数据，给空数组并在 data_gaps 说明；",
+        "- compliance：固定为「本内容仅基于给定数据的研究摘要，不构成投资建议」。",
+        "建议仅限研究方法与风险提示，不得给出个股买卖指令、目标价、仓位或收益预测。"
+      ],
+      "max_items": {
+        "summary": 180,
+        "key_points": 6,
+        "key_point_chars": 90,
+        "suggestions": 5,
+        "suggestion_chars": 90,
+        "risks": 4,
+        "data_gaps": 4,
+        "citations": 12
+      },
+      "max_payload_chars": 9000
     }
   },
   "error_handling": {

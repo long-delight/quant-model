@@ -1,0 +1,133 @@
+name: ai-tune-evaluate
+
+# AI 调参候选轮次的云端回测评估（由页面「AI调参」在浏览器调用 AI 生成候选权重后触发）：
+# 1) 用真实回测管道对候选权重与台账内全部历史轮次统一评估（近3年日频窗口：年化/超额/回撤/Sharpe/日胜率）；
+# 2) 综合评分（quantlab/tuning.py）选出最优轮次 → 同步 config/factor_weights.json 为最终执行参数；
+# 3) 把本轮记录与评估写入 config/tuning_rounds.json 并提交回 main；
+# 4) 若最优轮次发生更替：重算打分与调参历史并重新发布页面（否则只重建页面数据）。
+# 密钥安全：浏览器只把「候选权重 + AI 摘要」传给本工作流（base64），不含任何 API Key。
+on:
+  workflow_dispatch:
+    inputs:
+      round_key:
+        description: "期望的轮次 key（如 v1.5；与台账冲突时自动分配下一个）"
+        required: false
+        default: ""
+        type: string
+      weights_b64:
+        description: "候选权重 JSON 的 base64（{因子key: 权重}）"
+        required: true
+        type: string
+      meta_b64:
+        description: "轮次元信息 JSON 的 base64（label/note/request/model/summary/proposals）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      promoted: ${{ steps.eval.outputs.promoted }}
+      round_key: ${{ steps.eval.outputs.round_key }}
+      best_key: ${{ steps.eval.outputs.best_key }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore local SQLite cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/quant.db
+            data/.last_refresh
+          key: quant-db-${{ github.run_id }}
+          restore-keys: |
+            quant-db-
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Decode candidate payload
+        env:
+          WEIGHTS_B64: ${{ inputs.weights_b64 }}
+          META_B64: ${{ inputs.meta_b64 }}
+        run: |
+          python - <<'PY'
+          import base64, json, os, pathlib
+          out = pathlib.Path("data/reports")
+          out.mkdir(parents=True, exist_ok=True)
+          w = base64.b64decode(os.environ.get("WEIGHTS_B64") or "").decode("utf-8")
+          json.loads(w)  # 提前校验 JSON
+          (out / "tune_candidate.json").write_text(w, encoding="utf-8")
+          meta_raw = (os.environ.get("META_B64") or "").strip()
+          meta = base64.b64decode(meta_raw).decode("utf-8") if meta_raw else "{}"
+          json.loads(meta)
+          (out / "tune_meta.json").write_text(meta, encoding="utf-8")
+          print("candidate weights bytes:", len(w), "meta bytes:", len(meta))
+          PY
+
+      - name: Evaluate candidate with offline backtest and record round
+        id: eval
+        env:
+          ROUND_KEY: ${{ inputs.round_key }}
+        run: |
+          python scripts/ai_tune_eval.py \
+            --weights-file data/reports/tune_candidate.json \
+            --meta-file data/reports/tune_meta.json \
+            --key "$ROUND_KEY" \
+            --source ai \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Commit tuning record (and final weights if promoted)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config/tuning_rounds.json config/factor_weights.json
+          if git diff --cached --quiet; then
+            echo "台账与权重无变化，跳过提交"
+          else
+            git commit -m "chore(tune): AI 调参轮次 ${{ steps.eval.outputs.round_key }} 评估记录（最优 ${{ steps.eval.outputs.best_key }}，promoted=${{ steps.eval.outputs.promoted }}）"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Refresh weight history / scores if promoted, then build web data
+        run: |
+          python scripts/weight_history_export.py --if-needed || python scripts/weight_history_export.py
+          if [ "${{ steps.eval.outputs.promoted }}" = "true" ]; then
+            python -m quantlab score
+          fi
+          python -m quantlab build-web
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+  deploy:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

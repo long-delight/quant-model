@@ -78,18 +78,27 @@
     const sys = systemPrompt(x);
     const specText = (spec.output_spec || []).join("\n");
     const data = payload && typeof payload === "object" ? payload : {};
+    const payloadLimit = Number(spec.max_payload_chars) > 0 ? Number(spec.max_payload_chars) : maxPayloadChars(x);
     let user = "";
     if (task === "daily_review") {
       user = "以下是 A 股某个交易日收盘后的结构化复盘数据（JSON，可能因长度被截断）。\n" +
         "news 为按日期整理的公开新闻/公告（id 形如 ths-xxxx / sina-xxxx / cninfo-xxxx，引用格式 news:<id>）；" +
         "新闻可能发布于 trade_date 之后（盘后/次日），引用须写明日期，不得倒推为 trade_date 当日已知。\n" +
         "请只依据这些数据写盘后复盘摘要，事实性结论必须给出 citations 引用。\n\n" +
-        "```json\n" + jsonForPrompt(data) + "\n```\n\n" + specText;
+        "```json\n" + jsonForPrompt(data, payloadLimit) + "\n```\n\n" + specText;
     } else if (task === "factor_proposal") {
       user = "以下是当前因子权重、因子 IC/验证/回测摘要、近期市场与新闻（JSON，可能因长度被截断；新闻引用格式 news:<id>）。\n" +
         "请只依据这些数据提出受约束的因子调整提案；你只能提案（status=proposed、auto_apply=false），不得声称已生效。\n" +
         "proposals 为空数组是允许的（没有把握时不要硬提）。\n\n" +
-        "```json\n" + jsonForPrompt(data) + "\n```\n\n" + specText;
+        "```json\n" + jsonForPrompt(data, payloadLimit) + "\n```\n\n" + specText;
+    } else if (task === "market_brief") {
+      const sess = (data.session && typeof data.session === "object") ? data.session : {};
+      user = "以下是 A 股某个时点的自动分析数据（JSON，可能因长度被截断）：realtime 为实时行情快照" +
+        "（指数、涨跌家数、成交额、领涨/领跌行业板块、7x24 快讯），market 为最近交易日复盘数据，news 为公开新闻/公告" +
+        "（引用格式 news:<id>，须写明日期）。session 标明当前时点：" + (sess.slot_label || sess.slot || "未标注") +
+        "，请按该时点口径分析（盘前/午间/盘中/盘后）。\n" +
+        "请只依据这些数据输出该时点的市场分析、关键要点、关注建议与风险提示；事实性结论必须给出 citations 引用。\n\n" +
+        "```json\n" + jsonForPrompt(data, payloadLimit) + "\n```\n\n" + specText;
     } else if (task === "freeform") {
       const prompt = String(data.prompt || "").trim();
       const ctx = data.context;
@@ -104,7 +113,7 @@
       }
       user = prompt + (ctxText ? "\n\n补充上下文（可能已截断）：\n" + ctxText : "") + (specText ? "\n\n" + specText : "");
     } else {
-      user = "```json\n" + jsonForPrompt(data) + "\n```\n\n" + specText;
+      user = "```json\n" + jsonForPrompt(data, payloadLimit) + "\n```\n\n" + specText;
     }
     return [
       { role: "system", content: sys },
@@ -247,6 +256,47 @@
     if (parsed.compliance !== disc) errors.push("compliance 必须为固定文本「" + disc + "」");
   }
 
+  function validateMarketBrief(parsed, payload, protocol, errors) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { errors.push("输出必须是 JSON 对象"); return; }
+    const spec = (protocol.tasks || {}).market_brief || {};
+    const limits = spec.max_items || {};
+    const disc = disclaimer(protocol);
+    const summary = parsed.summary;
+    if (typeof summary !== "string" || !summary.trim()) errors.push("summary 必须是非空字符串");
+    else if (summary.length > (Number(limits.summary) || 180)) errors.push("summary 超过 " + (limits.summary || 180) + " 字");
+    const kp = parsed.key_points;
+    if (!Array.isArray(kp)) errors.push("key_points 必须是字符串数组");
+    else {
+      if (kp.length > (Number(limits.key_points) || 6)) errors.push("key_points 最多 " + (limits.key_points || 6) + " 条");
+      const kpMax = Number(limits.key_point_chars) || 90;
+      kp.forEach((x, i) => {
+        if (typeof x !== "string" || !x.trim()) errors.push("key_points[" + i + "] 必须是非空字符串");
+        else if (x.length > kpMax) errors.push("key_points[" + i + "] 超过 " + kpMax + " 字");
+      });
+    }
+    const sug = parsed.suggestions;
+    if (!Array.isArray(sug)) errors.push("suggestions 必须是字符串数组");
+    else {
+      if (sug.length > (Number(limits.suggestions) || 5)) errors.push("suggestions 最多 " + (limits.suggestions || 5) + " 条");
+      const sgMax = Number(limits.suggestion_chars) || 90;
+      sug.forEach((x, i) => {
+        if (typeof x !== "string" || !x.trim()) errors.push("suggestions[" + i + "] 必须是非空字符串");
+        else if (x.length > sgMax) errors.push("suggestions[" + i + "] 超过 " + sgMax + " 字");
+      });
+      if (!sug.length) errors.push("suggestions 至少 1 条（若无建议请在 risks 说明，不能留空）");
+    }
+    checkStringList(parsed, "risks", Number(limits.risks) || 4, errors);
+    checkStringList(parsed, "data_gaps", Number(limits.data_gaps) || 4, errors);
+    if (!("citations" in parsed)) errors.push("缺少 citations 字段（事实性结论需给出数据/新闻引用）");
+    else {
+      checkCitations(parsed.citations, payload, protocol, errors);
+      if (Array.isArray(parsed.citations) && parsed.citations.length === 0) {
+        if (!(Array.isArray(parsed.data_gaps) && parsed.data_gaps.length > 0)) errors.push("citations 为空时必须在 data_gaps 说明原因");
+      }
+    }
+    if (parsed.compliance !== disc) errors.push("compliance 必须为固定文本「" + disc + "」");
+  }
+
   function weightMap(payload) {
     const out = {};
     if (!payload || typeof payload !== "object") return out;
@@ -374,6 +424,7 @@
     }
     const errors = [];
     if (task === "daily_review") validateDailyReview(parsed, payload, p, errors);
+    else if (task === "market_brief") validateMarketBrief(parsed, payload, p, errors);
     else if (task === "factor_proposal") validateFactorProposal(parsed, payload, p, errors);
     else if (task === "freeform") {
       const raw = text || (typeof parsed === "string" ? parsed : "");
@@ -387,6 +438,7 @@
 
   const TASK_OPTS = {
     daily_review: { jsonMode: true, maxTokens: 1000, temperature: 0.2, timeoutMs: 30000 },
+    market_brief: { jsonMode: true, maxTokens: 1200, temperature: 0.25, timeoutMs: 35000 },
     factor_proposal: { jsonMode: true, maxTokens: 1400, temperature: 0.3, timeoutMs: 35000 },
     freeform: { jsonMode: false, maxTokens: 900, temperature: 0.3, timeoutMs: 30000 },
   };

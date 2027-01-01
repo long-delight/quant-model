@@ -1866,17 +1866,35 @@
     }
     const excessAnn = estS && estB ? estS.ann - estB.ann : null;
     const oosExcess = oosEst && oosEstB ? oosEst.ann - oosEstB.ann : null;
-    const winIncome = initCap && estS ? initCap * estS.total : null;
+    // v0.21：KPI 卡与调参评估统一使用后端「近3年窗口（日频）」指标（无该字段时回退 5 日采样估算）
+    const wm = (item.metrics && item.metrics.window && Object.keys(item.metrics.window).length) ? item.metrics.window : null;
+    const winAnn = wm ? wm.annualized_return : (estS && estS.ann);
+    const winTotal = wm ? wm.total_return : (estS && estS.total);
+    const winVol = wm ? wm.annualized_vol : (estS && estS.vol);
+    const winSharpe = wm ? wm.sharpe : (estS && estS.sharpe);
+    const winMdd = wm ? wm.max_drawdown : (estS && estS.mdd);
+    const winExcess = wm ? wm.excess_annualized_return : excessAnn;
+    const winBenchAnn = wm ? wm.benchmark_annualized_return : (estB && estB.ann);
+    const winBenchTotal = wm ? wm.benchmark_total_return : (estB && estB.total);
+    const winDailyWin = wm ? wm.daily_win_rate : null;
+    const winExcessWin = wm ? wm.excess_daily_win_rate : null;
+    const winSourceNote = wm ? "后端日频净值重算（与调参评估同口径）" : "5 日采样曲线估算";
+    const startWmDate = st.window_start_date || winStartDate;
+    const winIncome = initCap != null && winTotal != null ? initCap * winTotal : null;
     const winFullyOos = splitDate ? winStartDate >= splitDate : false;
-    // 调参历史叠加（每轮在窗口内同样以窗口首日=100% 归一；现行权重即当前策略主线，不重复画线）
+    // 调参历史叠加（每轮在窗口内同样以窗口首日=100% 归一；最终执行权重即当前策略主线，不重复画线；最多叠加最近 5 轮）
+    const tuneView = (typeof tuningEnsure === "function") ? tuningEnsure() : null;
+    const finalKey = (tuneView && tuneView.final_key) || (wh && wh.current_key) || null;
     let overlays = [];
     let overlayRounds = [];
     if (wh && wh.available && Array.isArray(wh.versions) && wh.dates) {
       const wIdx = {};
       wh.dates.forEach((d, i) => { wIdx[String(d)] = i; });
+      const sortedVersions = wh.versions.slice().sort((a, b) => (Number(a.round) || 0) - (Number(b.round) || 0));
+      const recent = sortedVersions.slice(-5); // 最近 5 轮
       let overlayIdx = 0;
-      wh.versions.forEach((v) => {
-        if (v.key === wh.current_key) return;
+      recent.forEach((v) => {
+        if (v.key === finalKey) return;
         const raw = usePts.map((p) => {
           const i = wIdx[String(p[0])];
           return i == null ? NaN : Number((v.nav || [])[i]);
@@ -1884,30 +1902,40 @@
         const firstFin = raw.find((x) => Number.isFinite(x) && x > 0);
         const vals = raw.map((x) => (Number.isFinite(x) && firstFin > 0 ? (x / firstFin) * 100 : NaN));
         if (btState.history === "on") {
-          overlays.push({ label: `${v.label}（${v.key}）`, cls: `bt-line-h${overlayIdx + 1}`, vals });
+          overlays.push({ label: `${v.label}（${v.key}）`, cls: `bt-line-h${(overlayIdx % 5) + 1}`, vals });
         }
-        overlayRounds.push({ v, cls: `h${overlayIdx + 1}`, ann: annFromVals(vals) });
+        overlayRounds.push({ v, cls: `h${(overlayIdx % 5) + 1}`, ann: annFromVals(vals) });
         overlayIdx += 1;
       });
-      const curV = wh.versions.find((v) => v.key === wh.current_key) || wh.versions[wh.versions.length - 1];
-      overlayRounds.push({ v: curV, cls: "strategy", ann: estS ? estS.ann : null });
+      const curV = recent.find((v) => v.key === finalKey) || recent[recent.length - 1];
+      if (curV && curV.key === finalKey) overlayRounds.push({ v: curV, cls: "strategy", ann: winAnn });
       overlayRounds.sort((a, b) => (Number(a.v.round) || 0) - (Number(b.v.round) || 0));
     }
-    // v0.19：找出年化最高的调参轮次，在图例与曲线说明中标注「★ 最高」
+    // v0.21：优先按「综合评分最高（调参台账评估）」标注最优轮次；台账缺失时回退为窗口年化最高
     let bestRoundInfo = null;
-    overlayRounds.forEach((r) => {
-      if (r.ann != null && (bestRoundInfo == null || r.ann > bestRoundInfo.ann)) {
-        bestRoundInfo = { ann: r.ann, round: r.v.round, key: r.v.key, label: r.v.label };
-      }
-    });
+    const tuneBestRow = tuneView && tuneView.best_row ? tuneView.best_row : null;
+    if (tuneBestRow) {
+      const hit = overlayRounds.find((r) => r.v && r.v.key === tuneBestRow.key);
+      const ann = hit && hit.ann != null ? hit.ann : (tuneBestRow.metrics ? tuneBestRow.metrics.annualized_return : null);
+      bestRoundInfo = {
+        ann: ann, round: tuneBestRow.round, key: tuneBestRow.key, label: tuneBestRow.label,
+        score: tuneBestRow.score, composite: true,
+      };
+    } else {
+      overlayRounds.forEach((r) => {
+        if (r.ann != null && (bestRoundInfo == null || r.ann > bestRoundInfo.ann)) {
+          bestRoundInfo = { ann: r.ann, round: r.v.round, key: r.v.key, label: r.v.label };
+        }
+      });
+    }
     const cards = [
-      { label: `${BT_WINDOW_LABEL} · ${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(estS && estS.ann), cls: clsRatio(estS && estS.ann), note: `窗口 ${winStartDate} 起 累计 ${fmtSignedRatioPct(estS && estS.total)} · 年化波动 ${fmtRatioPct(estS && estS.vol)}`, tip: "含义：近3年窗口内的几何年化收益率（窗口首日=100%基准）。口径：窗口末值/首值复利年化（5日采样曲线估算），已扣全部交易成本。解读：与基准同窗年化同看，配合回撤与 Sharpe。" },
-      { label: `年化超额（相对沪深300，${BT_WINDOW_LABEL}）`, value: fmtSignedRatioPct(excessAnn), cls: clsRatio(excessAnn), note: `基准同窗年化 ${fmtSignedRatioPct(estB && estB.ann)} · 基准同窗累计 ${fmtSignedRatioPct(estB && estB.total)}`, tip: "含义：策略年化−沪深300同窗年化，主动管理增量。口径：两条净值各自在近3年窗口内几何年化后相减。解读：>0 跑赢大盘。" },
-      { label: `${BT_WINDOW_LABEL}最大回撤`, value: fmtSignedRatioPct(estS && estS.mdd), cls: clsRatio(estS && estS.mdd), note: `按 ${BT_WINDOW_LABEL}窗口内 5 日采样净值计算`, tip: "含义：窗口内净值从高点到最低点的最大跌幅。口径：max(1−净值/窗口内历史最高)。解读：−20% 即最坏时缩水两成；对照自身风险承受力。" },
-      { label: `Sharpe（${BT_WINDOW_LABEL}，年化 rf=0）`, value: fmt(estS && estS.sharpe, 2), cls: clsRatio(estS && estS.sharpe), note: `年化波动 ${fmtRatioPct(estS && estS.vol)} · 由 5 日采样收益估算`, tip: "含义：窗口内每单位波动换来的收益。口径：窗口年化收益 ÷ 年化波动率。解读：>1 优秀、0.5~1 可接受、<0.5 偏弱。" },
+      { label: `${BT_WINDOW_LABEL} · ${BT_POOL_LABEL[btState.pool]} · ${BT_STRATEGY_LABEL[btState.strategy]} 年化收益`, value: fmtSignedRatioPct(winAnn), cls: clsRatio(winAnn), note: `窗口 ${startWmDate} 起 累计 ${fmtSignedRatioPct(winTotal)} · 年化波动 ${fmtRatioPct(winVol)}`, tip: `含义：近3年窗口内的几何年化收益率（窗口首日=100%基准）。口径：窗口末值/首值复利年化（${winSourceNote}），已扣全部交易成本。解读：与基准同窗年化同看，配合回撤与 Sharpe。` },
+      { label: `年化超额（相对沪深300，${BT_WINDOW_LABEL}）`, value: fmtSignedRatioPct(winExcess), cls: clsRatio(winExcess), note: `基准同窗年化 ${fmtSignedRatioPct(winBenchAnn)} · 基准同窗累计 ${fmtSignedRatioPct(winBenchTotal)}`, tip: "含义：策略年化−沪深300同窗年化，主动管理增量。口径：两条净值各自在近3年窗口内几何年化后相减。解读：>0 跑赢大盘。" },
+      { label: `${BT_WINDOW_LABEL}最大回撤`, value: fmtSignedRatioPct(winMdd), cls: clsRatio(winMdd), note: wm && winDailyWin != null ? `日胜率 ${fmtRatioPct(winDailyWin, 1)} · 超额日胜率 ${fmtRatioPct(winExcessWin, 1)} · 后端日频口径` : `按 ${BT_WINDOW_LABEL}窗口内 5 日采样净值计算`, tip: "含义：窗口内净值从高点到最低点的最大跌幅。口径：max(1−净值/窗口内历史最高)；日胜率=日收益为正的交易日占比，超额日胜率=相对沪深300 跑赢的交易日占比（日频，历史统计不代表未来）。解读：−20% 即最坏时缩水两成；对照自身风险承受力。" },
+      { label: `Sharpe（${BT_WINDOW_LABEL}，年化 rf=0）`, value: fmt(winSharpe, 2), cls: clsRatio(winSharpe), note: `年化波动 ${fmtRatioPct(winVol)} · ${winSourceNote}`, tip: "含义：窗口内每单位波动换来的收益。口径：窗口年化收益 ÷ 年化波动率。解读：>1 优秀、0.5~1 可接受、<0.5 偏弱。" },
       { label: "样本外年化超额", value: fmtSignedRatioPct(oosExcess), cls: clsRatio(oosExcess), note: winFullyOos ? `${BT_WINDOW_LABEL}窗口全部位于样本外（分界 ${splitDate}）· 样本外累计 ${fmtSignedRatioPct(oosEst && oosEst.total)} · 最大回撤 ${fmtSignedRatioPct(oosEst && oosEst.mdd)}` : `样本外段 ${splitDate} 起 · 累计 ${fmtSignedRatioPct(oosEst && oosEst.total)} · 最大回撤 ${fmtSignedRatioPct(oosEst && oosEst.mdd)}`, tip: "含义：样本外区间（未参与调参）的窗口年化超额，最接近真实未来表现。口径：窗口内分界日之后的切片重算。解读：样本外仍为正且回撤可控→参数可信度较高。" },
       { label: `${BT_WINDOW_LABEL}累计交易成本`, value: winCosts == null ? "—" : "¥" + fmt(winCosts, 0), cls: "", note: initCap && winCosts != null ? `约为初始资金 ${fmtRatioPct(winCosts / initCap)} · 按窗口内累计成本差值计` : "", tip: "含义：近3年窗口内支付的佣金+印花税+过户费+滑点总额。口径：累计成本曲线窗口首末差值（佣金万2.5/最低5元、卖出印花税0.05%、过户费0.001%、滑点0.1%）。" },
-      { label: `${BT_WINDOW_LABEL}累计净收入`, value: winIncome == null ? "—" : "¥" + fmt(winIncome, 0), cls: winIncome != null && winIncome >= 0 ? "up" : "down", note: `初始 ¥${fmt(initCap, 0)} × 窗口累计 ${fmtSignedRatioPct(estS && estS.total)} = 期末 ¥${fmt(initCap + Number(winIncome || 0), 0)}（已扣全部成本）`, tip: "含义：按近3年窗口重算的净赚金额（窗口首日=100% 基准，实际资金 ¥50,000 计）。口径：初始资金 × 窗口累计收益率（净值已扣成本）。解读：绝对金额只对本资金规模有效。" },
+      { label: `${BT_WINDOW_LABEL}累计净收入`, value: winIncome == null ? "—" : "¥" + fmt(winIncome, 0), cls: winIncome != null && winIncome >= 0 ? "up" : "down", note: `初始 ¥${fmt(initCap, 0)} × 窗口累计 ${fmtSignedRatioPct(winTotal)} = 期末 ¥${fmt(initCap + Number(winIncome || 0), 0)}（已扣全部成本）`, tip: "含义：按近3年窗口重算的净赚金额（窗口首日=100% 基准，实际资金 ¥50,000 计）。口径：初始资金 × 窗口累计收益率（净值已扣成本）。解读：绝对金额只对本资金规模有效。" },
     ];
     $("bt-summary").innerHTML = cards.map((c) => `
       <div class="sum-card">
@@ -1917,30 +1945,57 @@
       </div>`).join("");
     $("bt-curve-note").textContent =
       `数据 ${st.start_date || "—"} ~ ${st.end_date || "—"} · 调仓 ${st.rebalances == null ? "—" : st.rebalances} 次 · 成交 ${st.trades == null ? "—" : st.trades} 笔；展示与计算统一采用 ${BT_WINDOW_LABEL}窗口（${winStartDate} ~ ${winEndDate}），窗口首日归一为 100% 基准，每 5 个交易日采样。` +
-      (wh && wh.available ? `当前为 AI 第 ${wh.current_round} 次调参（权重 ${wh.current_key}）` : "") +
-      (bestRoundInfo ? `；调参对比：第 ${bestRoundInfo.round} 轮（${bestRoundInfo.key}）窗口年化最高 ${fmtSignedRatioPct(bestRoundInfo.ann)}。` : (wh && wh.available ? "。" : ""));
+      (tuneView && tuneView.rounds && tuneView.rounds.length
+        ? `当前为第 ${tuneView.rounds.length} 次调参（最终执行权重 ${finalKey || "—"}，综合最优轮次 ${tuneView.best_key || "—"}）`
+        : (wh && wh.available ? `当前为第 ${wh.current_round} 次调参（权重 ${finalKey || wh.current_key}）` : "")) +
+      (bestRoundInfo
+        ? `；调参评估：综合最优为第 ${bestRoundInfo.round} 轮（${bestRoundInfo.key}）` +
+          (bestRoundInfo.score != null ? `综合评分 ${fmt(bestRoundInfo.score, 1)}` : "") +
+          (bestRoundInfo.ann != null ? ` · 窗口年化 ${fmtSignedRatioPct(bestRoundInfo.ann)}` : "") + "，其参数即最终执行参数。"
+        : (wh && wh.available ? "。" : ""));
     $("bt-split-label").textContent = st.split_date || "—";
     $("bt-chart").innerHTML = btCurveSvg(item, { pts, overlays });
     const estEl = $("bt-span-est");
     if (estEl) estEl.innerHTML = "";
     // 调参历史图例（窗口重算年化；标注年化最高的轮次）
     const histLegendEl = $("bt-history-legend");
-    if (btState.history === "on" && wh && wh.available && Array.isArray(wh.versions)) {
+    if (btState.history === "on" && overlayRounds.length) {
       const bestKey = bestRoundInfo ? bestRoundInfo.key : null;
       histLegendEl.innerHTML =
         (bestRoundInfo
-          ? `<span class="lg-best-summary">★ 年化最高：第 ${esc(bestRoundInfo.round)} 轮（${esc(bestRoundInfo.key)}）${fmtSignedRatioPct(bestRoundInfo.ann)}</span>`
+          ? `<span class="lg-best-summary">★ 综合最优${bestRoundInfo.score != null ? `（评分 ${fmt(bestRoundInfo.score, 1)}）` : ""}：第 ${esc(bestRoundInfo.round)} 轮（${esc(bestRoundInfo.key)}）${bestRoundInfo.ann != null ? fmtSignedRatioPct(bestRoundInfo.ann) : ""} · 最终执行参数</span>`
           : "") +
         overlayRounds.map((r) => {
           const mm = r.v.metrics || {};
           const annTxt = r.ann != null ? fmtSignedRatioPct(r.ann) : fmtSignedRatioPct(mm.annualized_return);
           const isBest = r.v.key === bestKey;
-          return `<span class="lg-hist-item${isBest ? " lg-hist-best" : ""}"><i class="lg-line ${r.cls}"></i>${esc(r.v.label)}（${esc(r.v.key)}） 年化 ${annTxt}${isBest ? ' <b class="lg-best-badge">★ 最高</b>' : ""}</span>`;
+          return `<span class="lg-hist-item${isBest ? " lg-hist-best" : ""}"><i class="lg-line ${r.cls}"></i>${esc(r.v.label)}（${esc(r.v.key)}） 年化 ${annTxt}${isBest ? ' <b class="lg-best-badge">★ 最优</b>' : ""}</span>`;
         }).join("");
     } else {
       histLegendEl.innerHTML = "";
     }
     btHighlightRow();
+  }
+
+  function renderBtHeadChips() {
+    if (!backtest || !backtest.available) { $("bt-head-chips").innerHTML = ""; return; }
+    const d = backtest.data || {};
+    const cfg = backtest.config || {};
+    const tune = (typeof tuningEnsure === "function" && tuningEnsure()) || null;
+    const wh = backtest.weight_history || null;
+    const totalRounds = tune && tune.rounds ? tune.rounds.length : (wh && wh.available ? wh.current_round : null);
+    const finalKey = (tune && tune.final_key) || (wh && wh.available ? wh.current_key : null);
+    $("bt-head-chips").innerHTML = [
+      totalRounds
+        ? `<span class="chip accent">AI 调参次数 <b>第 ${esc(totalRounds)} 次</b>（最终执行权重 ${esc(finalKey || "—")}）</span>`
+        : "",
+      `<span class="chip accent">统计口径 <b>近3年窗口（窗口首日=100% 基准）</b></span>`,
+      `<span class="chip accent">回测数据区间 <b>${esc(d.backtest_start || "—")} ~ ${esc(d.backtest_end || "—")}</b></span>`,
+      `<span class="chip">调仓信号 <b>${esc(d.rebalance_anchors || "—")}</b> 次</span>`,
+      `<span class="chip">样本外起点 <b>${esc(d.split_date || "—")}</b></span>`,
+      `<span class="chip">基准 <b>${esc(d.benchmark || "沪深300")}</b></span>`,
+      `<span class="chip">成本 <b>佣金万2.5/最低5元 · 印花税0.05% · 滑点0.1%</b></span>`,
+    ].join("");
   }
 
   function renderBacktest() {
@@ -1952,6 +2007,7 @@
       $("bt-subtitle").textContent = "回测尚未生成";
       $("bt-head-chips").innerHTML = "";
       unavail.innerHTML = `<b>回测暂不可用</b>：${esc(backtest && backtest.reason ? backtest.reason : "尚未运行回测")}。请在项目目录运行 <code>python -m quantlab benchmark</code> 与 <code>python -m quantlab backtest</code>（或 <code>refresh</code>）。`;
+      if (typeof tuningRender === "function") tuningRender();
       return;
     }
     unavail.classList.add("hidden");
@@ -1961,17 +2017,7 @@
     const pm = backtest.factor_ic && backtest.factor_ic.multiple_testing ? backtest.factor_ic.multiple_testing : {};
     $("bt-subtitle").textContent =
       `回测 ${d.backtest_start || "—"} ~ ${d.backtest_end || "—"} · 信号在收盘生成、次日开盘成交 · 每 ${cfg.rebalance_days || "—"} 个交易日调仓 · 各池等权持有前 ${cfg.top_k || "—"} 名 · 初始资金 ¥${Number(cfg.initial_capital || 0).toLocaleString("zh-CN")}`;
-    $("bt-head-chips").innerHTML = [
-      (backtest.weight_history && backtest.weight_history.available)
-        ? `<span class="chip accent">AI 调参次数 <b>第 ${backtest.weight_history.current_round} 次</b>（现行权重 ${esc(backtest.weight_history.current_key)}）</span>`
-        : "",
-      `<span class="chip accent">统计口径 <b>近3年窗口（窗口首日=100% 基准）</b></span>`,
-      `<span class="chip accent">回测数据区间 <b>${esc(d.backtest_start || "—")} ~ ${esc(d.backtest_end || "—")}</b></span>`,
-      `<span class="chip">调仓信号 <b>${esc(d.rebalance_anchors || "—")}</b> 次</span>`,
-      `<span class="chip">样本外起点 <b>${esc(d.split_date || "—")}</b></span>`,
-      `<span class="chip">基准 <b>${esc(d.benchmark || "沪深300")}</b></span>`,
-      `<span class="chip">成本 <b>佣金万2.5/最低5元 · 印花税0.05% · 滑点0.1%</b></span>`,
-    ].join("");
+    renderBtHeadChips();
 
     // 1) 样本内/外对比表
     const splitRows = [];
@@ -2292,6 +2338,7 @@
       notes.push(`<p style="margin-top:6px"><b>已知局限（请先读）</b></p>${backtest.limitations.map((n) => `<p>· ${esc(n)}</p>`).join("")}`);
     }
     $("bt-notes").innerHTML = notes.join("");
+    if (typeof tuningRender === "function") tuningRender();
     renderBtSelection();
   }
 
@@ -4004,6 +4051,7 @@
     } finally {
       aiState.busy = false;
       aiRenderAll();
+      if (typeof aoOnKeyChanged === "function") aoOnKeyChanged();
     }
   }
 
@@ -4029,6 +4077,7 @@
     } finally {
       aiState.busy = false;
       aiRenderAll();
+      if (typeof aoOnKeyChanged === "function") aoOnKeyChanged();
     }
   }
 
@@ -4050,6 +4099,7 @@
     if (st) st.textContent = "";
     aiSetMsg("已清除 API Key 与设置（sessionStorage、本机加密密文、内存均已清空；仓库/线上从未保存过密钥）。", "ok");
     aiRenderAll();
+    if (typeof aoOnKeyChanged === "function") aoOnKeyChanged();
   }
 
   async function aiInvoke(task) {
@@ -4569,6 +4619,1093 @@
     }
   }
 
+  // ================= AI 自动分析 / 实时行情 / AI 调参（v0.21） =================
+  const AO = window.AIOps || null;
+  const METRIC_CN = {
+    annualized_return: "年化收益", excess_annualized_return: "年化超额", daily_win_rate: "日胜率",
+    excess_daily_win_rate: "超额日胜率", max_drawdown: "最大回撤", sharpe: "Sharpe",
+    total_return: "累计收益", information_ratio: "信息比率",
+  };
+  const autoState = {
+    enabled: false, busy: false, busyKind: "", busyText: "", quoteBusy: false,
+    snapshot: null, lastReport: null, lastError: "",
+    reportOpen: false, dialog: null, dialogKey: null,
+    sched: { done: {} }, pending: [], remoteLedger: null, tuning: null,
+    tuneBusy: false, tuneRun: null, tickTimer: null, lastManualAt: 0,
+    tuneStatus: "", tuneStatusTone: "",
+  };
+
+  function aoReadJson(key) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch (e) { return null; } }
+  function aoWriteJson(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; } }
+  function aoEl(id) { return document.getElementById(id); }
+
+  function aoLoad() {
+    if (!AO) return;
+    const a = aoReadJson(AO.KEYS.auto) || {};
+    autoState.enabled = !!a.enabled;
+    autoState.snapshot = aoReadJson(AO.KEYS.snapshot) || null;
+    const sch = aoReadJson(AO.KEYS.schedule) || {};
+    autoState.sched = { done: (sch && sch.done && typeof sch.done === "object") ? sch.done : {} };
+    // 清理 30 天前的时点记录，避免 localStorage 无限增长
+    const cutoff = Date.now() - 30 * 86400 * 1000;
+    Object.keys(autoState.sched.done).forEach((k) => {
+      const v = autoState.sched.done[k];
+      if (!v || (v.at && Number(v.at) < cutoff)) delete autoState.sched.done[k];
+    });
+    autoState.lastReport = aoReadJson(AO.KEYS.report) || null;
+    const pending = aoReadJson(AO.KEYS.pending);
+    autoState.pending = Array.isArray(pending) ? pending : [];
+    autoState.remoteLedger = aoReadJson(AO.KEYS.remoteLedger) || null;
+  }
+
+  function aoLocalOk() { return !!(LocalAI && LocalAI.isLocalLocation()); }
+  function aoAiReady() { return !!(AO && LocalAI && AIProto && aoLocalOk() && aiHasKey()); }
+
+  function aoPrereqText() {
+    if (!AO) return { ok: false, tone: "error", text: "AI 运维组件未加载（缺少 assets/ai-ops.js）" };
+    if (!aoLocalOk()) return { ok: false, tone: "warn", text: "仅本机页面可用：AI 密钥只保存在本机浏览器（file:// 或 localhost），线上页面不保存密钥、不发起 AI 请求。" };
+    if (!LocalAI || !AIProto) return { ok: false, tone: "error", text: "AI 组件未加载（ai-local.js / ai-protocol.js）" };
+    if (aiState.storageMode === "vault_locked" && !aiHasKey()) return { ok: false, tone: "warn", text: "密钥已加密保存待解锁：点击右上角「AI添加」输入口令解锁后可用。" };
+    if (!aiHasKey()) return { ok: false, tone: "warn", text: "未配置 AI API Key：点击右上角「AI添加」填写并测试连接后可用。" };
+    return { ok: true, tone: "", text: "" };
+  }
+
+  function aoRenderAutoBar() {
+    const tog = $("auto-analysis-toggle");
+    const stateEl = $("auto-analysis-state");
+    const statusEl = $("auto-status");
+    const refreshBtn = $("refresh-now-btn");
+    const repBtn = $("auto-report-toggle");
+    if (!statusEl || !tog) return;
+    const pre = aoPrereqText();
+    tog.checked = !!autoState.enabled;
+    if (stateEl) stateEl.textContent = autoState.enabled ? "运行中" : "已关闭";
+    tog.disabled = !AO || !aoLocalOk();
+    if (refreshBtn) {
+      refreshBtn.disabled = !!autoState.busy;
+      refreshBtn.textContent = autoState.busy ? (autoState.busyKind === "auto" ? "自动分析中…" : "刷新分析中…") : "立即刷新行情";
+    }
+    if (repBtn) {
+      const has = !!autoState.lastReport;
+      repBtn.classList.toggle("hidden", !has);
+      repBtn.textContent = autoState.reportOpen ? "收起报告" : "最新报告";
+      repBtn.setAttribute("aria-expanded", autoState.reportOpen ? "true" : "false");
+    }
+    const snapText = autoState.snapshot ? AO.summarizeSnapshot(autoState.snapshot) : "尚无实时行情快照";
+    const parts = [];
+    if (!pre.ok) {
+      parts.push(pre.text);
+      if (autoState.enabled) parts.push("（开关已保存为开启，但配置就绪后才会执行）");
+    } else if (autoState.busy) {
+      parts.push((autoState.busyKind === "auto" ? "自动分析" : "手动刷新") + "进行中：" + (autoState.busyText || "处理中…"));
+    } else if (autoState.enabled) {
+      const nx = AO.nextSlotInfo(Date.now());
+      parts.push("运行中：交易时段每 5 分钟抓取实时行情；下次自动分析 " + (nx ? nx.atText + "（" + nx.label + "）" : "—"));
+    } else {
+      parts.push("已关闭：开启后工作日 09:00 / 12:40 / 14:30 / 21:00 自动分析，交易时段每 5 分钟抓取实时行情；关闭即停止全部定时任务");
+    }
+    parts.push("行情：" + snapText);
+    if (autoState.lastError) parts.push("提示：" + autoState.lastError);
+    if (autoState.lastReport) parts.push("最近报告：" + (autoState.lastReport.created_at || "—") + " · " + (autoState.lastReport.trigger === "auto" ? "自动 · " + (autoState.lastReport.slot || "") : "手动") + (autoState.lastReport.ok ? "" : "（失败）"));
+    statusEl.textContent = parts.join(" · ");
+    statusEl.className = "auto-status" + (autoState.lastError ? " warn" : (!pre.ok ? " warn" : ""));
+  }
+
+  function aoRenderReport() {
+    const box = $("auto-report");
+    if (!box) return;
+    const r = autoState.lastReport;
+    if (!r) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.classList.toggle("hidden", !autoState.reportOpen);
+    if (!autoState.reportOpen) return;
+    box.innerHTML = aoReportHtml(r);
+  }
+
+  function aoReportHtml(r) {
+    if (!r) return "";
+    const p = r.parsed;
+    const ok = r.ok && p && typeof p === "object";
+    const triggerTxt = r.trigger === "auto" ? `自动分析 · ${r.slot || ""} ${r.slot_label || ""}`.trim() : "手动立即刷新";
+    let html = `<div class="auto-report-head">
+      <div class="auto-report-titles"><b>${esc(r.trigger === "auto" ? "AI 自动分析报告" : "AI 行情分析报告")}</b>
+      <span class="chip accent">${esc(triggerTxt)}</span>
+      <span class="chip">数据日 ${esc(r.date || "—")}</span>
+      <span class="muted small">生成于 ${esc(r.created_at || "—")} · ${esc(r.meta || "")}</span></div>
+      <button class="btn ghost" id="auto-report-close" type="button">收起</button>
+    </div>`;
+    if (r.snapshot_brief) html += `<div class="auto-snap">行情快照：${esc(r.snapshot_brief)}${r.market_status ? " · 市场状态：" + esc(r.market_status) : ""}</div>`;
+    if (r.fetch_error) html += `<div class="notice" style="margin:0 0 8px">行情/快讯部分来源抓取失败（已使用可用数据）：${esc(r.fetch_error)}</div>`;
+    if (ok) {
+      html += `<div class="ai-badge-row"><span class="ai-badge ok">AI 协议校验通过</span>${r.repaired ? '<span class="ai-badge">已按协议自动修复 1 次</span>' : ""}${(r.warnings || []).length ? `<span class="ai-badge warn">需复核 ${r.warnings.length} 项</span>` : ""}</div>`;
+      html += `<div class="ai-summary">${esc(String(p.summary || ""))}</div>`;
+      html += aiListBlock("关键要点（数据事实）", p.key_points);
+      html += aiListBlock("关注建议（研究性提示，非买卖指令）", p.suggestions);
+      html += aiListBlock("风险提示", p.risks);
+      html += aiListBlock("数据缺口", p.data_gaps);
+      const cites = Array.isArray(p.citations) ? p.citations : [];
+      if (cites.length) html += `<div class="ai-block"><div class="ai-block-title">数据引用（原样列出，可对照核查）</div><ul class="ai-cites">${cites.map((c) => `<li><span>${esc(String((c && c.claim) || ""))}</span> <span class="ai-cite-refs">${((c && c.refs) || []).map((x) => `<code>${esc(String(x))}</code>`).join(" ")}</span></li>`).join("")}</ul></div>`;
+      if ((r.warnings || []).length) html += `<div class="ai-warn-block">${r.warnings.map((w) => `<div>· ${esc(String(w))}</div>`).join("")}</div>`;
+      if (p.compliance) html += `<div class="ai-note">${esc(String(p.compliance))}</div>`;
+    } else {
+      const errs = (r.errors && r.errors.length ? r.errors : ["分析失败"]).slice(0, 4).map((e) => esc(String(e))).join("；");
+      html += `<div class="notice danger" style="margin:0 0 8px"><b>本次 AI 分析未生成有效报告</b>：${errs}<div class="muted small" style="margin-top:4px">可稍后重试（检查网络 / API 密钥 / 配额）；自动分析失败不会阻塞后续时点。</div></div>`;
+    }
+    html += `<details class="fold ai-raw-fold"><summary>原始输出与用量</summary><div class="fold-body"><pre class="ai-raw">${esc(r.text || "")}</pre>${r.usageNote ? `<div class="muted small" style="margin-top:6px">${esc(r.usageNote)}</div>` : ""}</div></details>`;
+    html += `<div class="ai-disclaimer">以上内容由 AI 按《AI 研究协议》基于实时行情快照、页面数据与公开新闻生成，仅作研究参考，不构成投资建议；不构成买卖指令，不会自动交易或写入任何策略。</div>`;
+    return html;
+  }
+
+  function aoSaveReport(report) {
+    if (!AO) return;
+    autoState.lastReport = report;
+    autoState.reportOpen = true;
+    aoWriteJson(AO.KEYS.report, report);
+    try {
+      const list = aoReadJson(AO.KEYS.reports);
+      const arr = Array.isArray(list) ? list : [];
+      arr.unshift({ id: report.id, created_at: report.created_at, trigger: report.trigger, slot: report.slot, ok: report.ok, date: report.date, summary: report.parsed && report.parsed.summary ? String(report.parsed.summary).slice(0, 200) : "" });
+      aoWriteJson(AO.KEYS.reports, arr.slice(0, 12));
+    } catch (e) { /* 忽略归档失败 */ }
+    aoRenderReport();
+  }
+
+  async function aoFetchSnapshot(reason) {
+    if (!AO) throw new Error("AIOps 未加载");
+    if (autoState.quoteBusy) return autoState.snapshot;
+    autoState.quoteBusy = true;
+    try {
+      const res = await AO.fetchRealtime({ timeoutMs: 9000 });
+      autoState.snapshot = res.snapshot;
+      aoWriteJson(AO.KEYS.snapshot, res.snapshot);
+      autoState.lastError = "";
+      return res.snapshot;
+    } catch (e) {
+      autoState.lastError = "实时行情抓取失败：" + (e && e.message ? e.message : String(e));
+      throw e;
+    } finally {
+      autoState.quoteBusy = false;
+      aoRenderAutoBar();
+    }
+  }
+
+  async function aoQuotePoll() {
+    if (!autoState.enabled || autoState.quoteBusy || autoState.busy || !AO) return;
+    if (!AO.inTradingSession(Date.now())) return;
+    const last = autoState.snapshot && autoState.snapshot.fetched_ms ? Number(autoState.snapshot.fetched_ms) : 0;
+    if (Date.now() - last < AO.QUOTE_POLL_MS - 20000) return;
+    try { await aoFetchSnapshot("poll"); } catch (e) { /* 状态栏提示，等待下一个 5 分钟周期 */ }
+  }
+
+  async function aoRunAnalysis(opts) {
+    const o = opts || {};
+    const trigger = o.trigger || "manual";
+    if (!AO) return;
+    const pre = aoPrereqText();
+    if (!pre.ok) { autoState.lastError = pre.text; aoRenderAutoBar(); if (pre.tone === "warn" && aoLocalOk()) aiOpenAccess(true); return; }
+    if (autoState.busy) { autoState.lastError = "已有分析任务在进行中，请等待本次完成（防重复触发）"; aoRenderAutoBar(); return; }
+    if (aiState.busy) { autoState.lastError = "AI 正在执行其他任务（复盘/提案），请稍后再试"; aoRenderAutoBar(); return; }
+    if (trigger === "manual" && Date.now() - autoState.lastManualAt < 8000) { autoState.lastError = "刚刚已触发过手动刷新，请稍候再试"; aoRenderAutoBar(); return; }
+    const v = LocalAI.validateSettings(aiState.settings);
+    if (!v.ok) { autoState.lastError = "当前 AI 设置无效："; aiOpenAccess(true); return; }
+    const now = Date.now();
+    const nowParts = AO.bjParts(now);
+    const slot = o.slot || null;
+    const slotCfg = slot ? AO.slotCfg(slot) : null;
+    autoState.busy = true;
+    autoState.busyKind = trigger;
+    autoState.busyText = "正在抓取实时行情与快讯…";
+    autoState.lastError = "";
+    autoState.lastManualAt = trigger === "manual" ? now : autoState.lastManualAt;
+    aoRenderAutoBar();
+    let snap = null;
+    let fetchErr = "";
+    try {
+      try {
+        snap = await aoFetchSnapshot(trigger);
+      } catch (e) {
+        fetchErr = (e && e.message ? e.message : String(e)) || "未知错误";
+        snap = autoState.snapshot || null;
+      }
+      if (!snap) {
+        throw Object.assign(new Error("实时行情与快讯全部抓取失败（" + fetchErr + "），请检查网络后重试"), { code: "realtime" });
+      }
+      autoState.busyText = "正在调用 AI 生成市场分析（market_brief，约 10~30 秒）…";
+      aoRenderAutoBar();
+      const session = AO.buildSessionInfo(now, slot);
+      if (slotCfg) { session.slot = slot; session.slot_label = slotCfg.label; session.hint = slotCfg.hint; }
+      else { session.slot = null; session.slot_label = (o.label || "手动刷新"); }
+      const extraNews = (AIProto && typeof AIProto.newsForPrompt === "function")
+        ? AIProto.newsForPrompt(DATA && DATA.news, { maxDates: 1, perDate: 4, summaryChars: 40 })
+        : [];
+      const payload = AO.buildMarketPayload(DATA, snap, session, extraNews);
+      const t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+      const out = await AIProto.runTask({ task: "market_brief", payload: payload, settings: aiState.settings, callChat: LocalAI.callChat });
+      const res = out.res || {};
+      const validation = out.validation || { ok: false, errors: ["校验器无返回"], warnings: [] };
+      const ms = Math.round(((typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()) - t0);
+      const usage = res.usage || {};
+      const report = {
+        id: "r-" + now,
+        created_at: AO.bjText(now),
+        trigger: trigger, slot: slot || null, slot_label: session.slot_label || "手动刷新",
+        date: session.date,
+        ok: !!validation.ok, errors: validation.errors || [], warnings: validation.warnings || [],
+        parsed: res.parsed || null, text: res.text || "", repaired: !!out.repaired,
+        meta: `model=${res.model || "—"} · 用时 ${ms}ms · tokens=${usage.total_tokens == null ? "—" : usage.total_tokens} · 尝试 ${out.attempts || 1} 次${out.repaired ? "（含 1 次协议修复）" : ""}`,
+        usageNote: `prompt_tokens=${usage.prompt_tokens == null ? "—" : usage.prompt_tokens} / completion_tokens=${usage.completion_tokens == null ? "—" : usage.completion_tokens} / total_tokens=${usage.total_tokens == null ? "—" : usage.total_tokens}`,
+        quote_time: snap.quote_time || null, fetched_at: snap.fetched_at || null,
+        market_status: snap.market_status || null,
+        snapshot_brief: AO.summarizeSnapshot(snap),
+        fetch_error: fetchErr || null,
+      };
+      aoSaveReport(report);
+      autoState.lastError = !validation.ok
+        ? "AI 输出未通过协议校验：" + ((validation.errors || []).slice(0, 3).join("；") || "输出不符合协议")
+        : (fetchErr ? "行情/快讯部分来源失败（已用可用数据）：" + fetchErr : "");
+      if (trigger === "auto" && slot) aoMarkSlot(session.date, slot, validation.ok ? "ok" : "error");
+    } catch (e) {
+      const msg = (e && e.code === "realtime") ? (e.message || String(e)) : aiErrorText(e);
+      const report = {
+        id: "r-" + now, created_at: AO.bjText(now), trigger: trigger, slot: slot || null,
+        slot_label: (slotCfg && slotCfg.label) || (o.label || "手动刷新"), date: nowParts.date,
+        ok: false, errors: [msg], warnings: [], parsed: null, text: "", meta: "", usageNote: "",
+        quote_time: (autoState.snapshot && autoState.snapshot.quote_time) || null,
+        fetched_at: null, market_status: AO.sessionLabel(now),
+        snapshot_brief: autoState.snapshot ? AO.summarizeSnapshot(autoState.snapshot) : "无可用行情快照",
+        fetch_error: fetchErr || null,
+      };
+      aoSaveReport(report);
+      autoState.lastError = msg;
+      if (trigger === "auto" && slot) aoMarkSlot(nowParts.date, slot, "error");
+    } finally {
+      autoState.busy = false; autoState.busyKind = ""; autoState.busyText = "";
+      aoRenderAutoBar();
+      aoRenderReport();
+    }
+  }
+
+  function aoMarkSlot(date, slot, status) {
+    if (!AO || !date || !slot) return;
+    autoState.sched.done[date + "|" + slot] = { at: Date.now(), slot: slot, status: status || "ok" };
+    aoWriteJson(AO.KEYS.schedule, autoState.sched);
+  }
+
+  function aoStartTimer() {
+    if (autoState.tickTimer) return;
+    autoState.tickTimer = setInterval(aoTick, 30000);
+    aoTick();
+  }
+  function aoStopTimer() {
+    if (autoState.tickTimer) { clearInterval(autoState.tickTimer); autoState.tickTimer = null; }
+  }
+
+  function aoTick() {
+    if (!AO) return;
+    aoRenderAutoBar();
+    if (!autoState.enabled) return;
+    if (!aoAiReady()) return;
+    aoQuotePoll();
+    if (autoState.busy || autoState.tuneBusy || aiState.busy) return;
+    const now = Date.now();
+    const due = AO.dueSlot(now, autoState.sched.done);
+    if (!due) return;
+    // 更早的漏跑时点：标记为 skipped（只补最近一个）
+    due.missedKeys.forEach((k) => { autoState.sched.done[k] = { at: now, slot: k.split("|")[1], status: "skipped" }; });
+    // 跨标签页防重复：写入占用标记后重新读取校验（若被其他标签页抢先占用则放弃）
+    autoState.sched.done[due.key] = { at: now, slot: due.slot, status: "running" };
+    aoWriteJson(AO.KEYS.schedule, autoState.sched);
+    const fresh = aoReadJson(AO.KEYS.schedule) || {};
+    const claimed = fresh.done && fresh.done[due.key];
+    if (!claimed || Number(claimed.at) !== now || claimed.status !== "running") {
+      autoState.sched.done = (fresh.done && typeof fresh.done === "object") ? fresh.done : autoState.sched.done;
+      aoRenderAutoBar();
+      return;
+    }
+    aoRunAnalysis({ trigger: "auto", slot: due.slot, label: due.label });
+  }
+
+  function aoSetAuto(on, opts) {
+    const o = opts || {};
+    if (!AO) return false;
+    if (on) {
+      if (!aoLocalOk()) { autoState.lastError = "自动分析仅在本机页面可用（AI 密钥保存在本机浏览器）"; aoRenderAutoBar(); return false; }
+      if (!LocalAI || !AIProto || !aiHasKey()) {
+        autoState.lastError = (aiState.storageMode === "vault_locked") ? "密钥待解锁：请先在「AI添加」输入口令解锁" : "尚未配置 API Key：请先在「AI添加」填写并测试连接";
+        aoRenderAutoBar();
+        aiOpenAccess(true);
+        return false;
+      }
+    }
+    autoState.enabled = !!on;
+    aoWriteJson(AO.KEYS.auto, { enabled: autoState.enabled, updated_at: new Date().toISOString() });
+    if (autoState.enabled) {
+      // 开启时不补跑今天已过去的时点（避免点开关就立刻产生一次 AI 调用）；只等下一个时点到来自动执行
+      const now = Date.now();
+      const p = AO.bjParts(now);
+      AO.SLOTS.forEach((s) => {
+        const key = AO.slotKey(p.date, s.slot);
+        if (s.slot <= p.hhmm && !autoState.sched.done[key]) {
+          autoState.sched.done[key] = { at: now, slot: s.slot, status: "skipped_on_enable" };
+        }
+      });
+      aoWriteJson(AO.KEYS.schedule, autoState.sched);
+      aoStartTimer();
+      // 首次开启：若尚无快照（或交易时段内），立即抓一次实时行情（不调用 AI，不产生费用）
+      if ((!autoState.snapshot || AO.inTradingSession(now)) && !autoState.quoteBusy) {
+        aoFetchSnapshot("enable").catch(() => {});
+      }
+    } else {
+      aoStopTimer();
+    }
+    aoRenderAutoBar();
+    return true;
+  }
+
+  // ---- 通用 AI 对话框 ----
+  function aiDialogOpen(cfg) {
+    const bd = $("ai-dialog-backdrop");
+    if (!bd) return;
+    autoState.dialog = Object.assign({ buttons: [], dismissible: true }, cfg || {});
+    autoState.dialogKey = cfg && cfg.key ? cfg.key : null;
+    aiDialogRender();
+    bd.classList.remove("hidden");
+    bd.setAttribute("aria-hidden", "false");
+  }
+  function aiDialogSet(cfg) {
+    if (!autoState.dialog) { aiDialogOpen(cfg); return; }
+    autoState.dialog = Object.assign({}, autoState.dialog, cfg || {}, { buttons: (cfg && cfg.buttons) || autoState.dialog.buttons || [] });
+    if (cfg && cfg.key) autoState.dialogKey = cfg.key;
+    aiDialogRender();
+  }
+  function aiDialogClose() {
+    const bd = $("ai-dialog-backdrop");
+    const dlg = autoState.dialog;
+    if (dlg && dlg.dismissible === false) return;
+    if (bd) { bd.classList.add("hidden"); bd.setAttribute("aria-hidden", "true"); }
+    autoState.dialog = null;
+    autoState.dialogKey = null;
+  }
+  function aiDialogRender() {
+    const dlg = autoState.dialog;
+    if (!dlg) return;
+    const t = $("ai-dialog-title"), sub = $("ai-dialog-sub"), body = $("ai-dialog-body"), acts = $("ai-dialog-actions"), closeBtn = $("ai-dialog-close");
+    if (t) t.textContent = dlg.title || "—";
+    if (sub) { sub.textContent = dlg.sub || ""; sub.style.display = dlg.sub ? "" : "none"; }
+    if (body) body.innerHTML = dlg.bodyHtml || "";
+    if (closeBtn) closeBtn.style.display = dlg.dismissible === false ? "none" : "";
+    if (acts) {
+      const btns = Array.isArray(dlg.buttons) ? dlg.buttons : [];
+      acts.innerHTML = btns.map((b, i) => `<button class="${esc(b.cls || "btn")}" type="button" data-dlg-btn="${i}">${esc(b.label)}</button>`).join("");
+      acts.style.display = btns.length ? "" : "none";
+      btns.forEach((b, i) => {
+        const el = acts.querySelector(`[data-dlg-btn="${i}"]`);
+        if (el) el.addEventListener("click", () => {
+          const dlgAtClick = autoState.dialog;
+          try { if (typeof b.act === "function") b.act(); } catch (e) { /* 忽略 */ }
+          // 若 act 打开了新对话框/更新了对话框内容，则不再自动关闭；否则按按钮配置关闭
+          if (autoState.dialog === dlgAtClick && b.close !== false) aiDialogClose();
+        });
+      });
+    }
+  }
+
+  // ---- 手动立即刷新 ----
+  function aoAskRefreshNow() {
+    if (!AO) return;
+    const pre = aoPrereqText();
+    if (!pre.ok) {
+      autoState.lastError = pre.text; aoRenderAutoBar();
+      if (pre.tone === "warn" && aoLocalOk()) aiOpenAccess(true);
+      return;
+    }
+    if (autoState.busy) { autoState.lastError = "已有分析任务在进行中，请稍候（防重复触发）"; aoRenderAutoBar(); return; }
+    if (Date.now() - autoState.lastManualAt < 8000) { autoState.lastError = "刚刚已触发过手动刷新，请稍候再试"; aoRenderAutoBar(); return; }
+    const snap = autoState.snapshot;
+    const snapInfo = snap && snap.quote_time ? "最近行情时间 " + snap.quote_time + "（" + AO.summarizeSnapshot(snap).split(" · ").slice(-1)[0] + "）" : "尚无行情快照（本次将尝试抓取）";
+    aiDialogOpen({
+      key: "refresh-now",
+      title: "立即刷新行情并生成 AI 分析？",
+      sub: "抓取实时行情 / 行业板块 / 7×24 快讯 → 按 AI 协议生成分析、报告与建议（1 次 AI 调用，约 10~30 秒）",
+      bodyHtml: `<p>将立即执行一次「抓取行情与消息 → AI 分析」，结果展示在顶部「最新报告」中。</p>
+        <ul class="tune-rule-list">
+          <li>当前状态：${autoState.enabled ? "自动分析运行中（本次为手动追加，不影响后续定时）" : "自动分析已关闭（本次仅手动执行一次）"}</li>
+          <li>${esc(snapInfo)} · 市场状态：${esc(AO.sessionLabel(Date.now()))}</li>
+          <li>模型：${esc(aiState.settings.model || "—")} · 密钥 ${esc(aiMask(aiState.settings.api_key))}（只保存在本机/不上传）</li>
+          <li>若行情源或 AI 调用失败，会在状态栏与报告中给出具体原因，可稍后重试。</li>
+        </ul>`,
+      buttons: [
+        { label: "确认刷新并分析", cls: "btn primary", act: () => { aoRunAnalysis({ trigger: "manual" }); } },
+        { label: "取消", cls: "btn ghost" },
+      ],
+    });
+  }
+
+  // ---- 调参台账视图 / 评估卡片 ----
+  function tuningEnsure() {
+    if (!AO) return null;
+    autoState.tuning = AO.mergeTuning(DATA && DATA.tuning, autoState.remoteLedger, autoState.pending);
+    return autoState.tuning;
+  }
+  function tuneSetStatus(text, tone) {
+    autoState.tuneStatus = text || "";
+    autoState.tuneStatusTone = tone || "";
+    const el = $("tune-status");
+    if (el) {
+      el.textContent = autoState.tuneStatus;
+      el.className = "tune-status" + (tone ? " " + tone : "");
+    }
+  }
+  function tuneSavePending() {
+    if (!AO) return;
+    aoWriteJson(AO.KEYS.pending, autoState.pending);
+  }
+  function tuneRefreshRemote(silent) {
+    if (!AO) return Promise.resolve(null);
+    return AO.fetchRemoteLedger({ timeoutMs: 6000 }).then((ledger) => {
+      if (!ledger) {
+        if (!silent) tuneSetStatus("未能读取云端台账（网络不可达或仓库未同步），沿用内置台账", "warn");
+        return null;
+      }
+      const before = JSON.stringify(autoState.remoteLedger || {});
+      autoState.remoteLedger = ledger;
+      aoWriteJson(AO.KEYS.remoteLedger, ledger);
+      // 云端已评估完成的轮次：清理本地待评估副本
+      const evaluated = {};
+      (ledger.rounds || []).forEach((r) => { if (r && r.key && r.metrics) evaluated[String(r.key)] = 1; });
+      const oldLen = autoState.pending.length;
+      autoState.pending = autoState.pending.filter((p) => !evaluated[String(p.key)]);
+      if (autoState.pending.length !== oldLen) tuneSavePending();
+      if (JSON.stringify(ledger) !== before) tuningRender();
+      if (!silent) tuneSetStatus("已同步云端最新台账（" + (ledger.rounds || []).length + " 轮，最优 " + (ledger.best_key || "—") + "）", "ok");
+      return ledger;
+    }).catch((e) => {
+      if (!silent) tuneSetStatus("同步云端台账失败：" + (e && e.message ? e.message : String(e)), "warn");
+      return null;
+    });
+  }
+
+  function tuningRender() {
+    const note = $("bt-tuning-note");
+    const chips = $("bt-tuning-chips");
+    const sum = $("bt-tuning-summary");
+    const table = $("bt-tuning-table");
+    const finalBody = $("bt-final-body");
+    const notes = $("bt-tuning-notes");
+    if (!table || !note) return;
+    const view = tuningEnsure();
+    if (typeof renderBtHeadChips === "function") renderBtHeadChips();
+    if (!view || !view.rounds.length) {
+      note.textContent = "暂无调参台账（config/tuning_rounds.json）。请先运行 python scripts/weight_history_export.py 或等待下一次 refresh。";
+      if (chips) chips.innerHTML = "";
+      if (sum) sum.innerHTML = "";
+      table.innerHTML = "";
+      if (finalBody) finalBody.innerHTML = "";
+      if (notes) notes.innerHTML = "";
+      return;
+    }
+    const rule = view.rule || {};
+    const rows = view.rounds;
+    const evaluated = rows.filter((r) => r.score != null).length;
+    const best = view.best_row || rows.filter((r) => r.is_best)[0] || null;
+    const finalKey = view.final_key || view.best_key;
+    const ruleTxt = Object.keys(rule.weights || {}).map((k) => `${METRIC_CN[k] || k} ${Math.round((rule.weights[k] || 0) * 100)}%`).join(" + ");
+    note.textContent =
+      `评估口径：${rule.name || "综合评分"}（近${rule.window_years || 3}年窗口，日频净值，含全部交易成本与 A 股约束）；` +
+      `综合评分 = ${ruleTxt || "各指标等权"}（各指标在参与评估的轮次间 min-max 归一）；${rule.method || "综合评分最高者即最优轮次，其参数作为最终执行参数。"}` +
+      ` 台账更新于 ${view.updated_at || "—"}${view.from_remote ? "（已同步云端最新台账）" : "（内置台账）"}。`;
+    if (chips) {
+      chips.innerHTML = [
+        best ? `<span class="chip accent">最优轮次 <b>第 ${esc(best.round)} 轮 · ${esc(best.key)}</b>（综合 ${fmt(best.score, 1)}）</span>` : "",
+        `<span class="chip accent">最终执行参数 <b>${esc(finalKey || "—")}</b></span>`,
+        `<span class="chip">已评估 <b>${evaluated}</b> / ${rows.length} 轮</span>`,
+        view.pending_count ? `<span class="chip warn">待评估 <b>${view.pending_count}</b></span>` : "",
+      ].join("");
+    }
+    if (sum) {
+      const bm = (best && best.metrics) || {};
+      const bundleTune = DATA.tuning || {};
+      const bf = bundleTune.final || {};
+      const cfgSame = (bf.key === view.final_key && typeof bf.matches_config === "boolean") ? bf.matches_config : null;
+      const cards = [
+        {
+          label: "最优轮次（综合评分最高）", value: best ? `第 ${best.round} 轮 · ${best.key}` : "—", cls: "up",
+          note: best ? `综合评分 ${fmt(best.score, 1)} · ${best.label || ""}` : "",
+          tip: "按综合评分（年化收益 35% + 年化超额 25% + 日胜率 15% + 超额日胜率 5% + 最大回撤 10% + Sharpe 10%，各指标轮次间归一）从全部已评估轮次中选出；平分看年化收益。",
+        },
+        {
+          label: "最优轮次表现（近3年·日频）", value: fmtSignedRatioPct(bm.annualized_return), cls: clsRatio(bm.annualized_return),
+          note: `超额 ${fmtSignedRatioPct(bm.excess_annualized_return)} · 回撤 ${fmtSignedRatioPct(bm.max_drawdown)} · Sharpe ${fmt(bm.sharpe, 2)} · 日胜率 ${fmtRatioPct(bm.daily_win_rate, 1)}`,
+          tip: "近3年窗口日频口径（与 KPI 卡的 5 日采样估算略有差异）：年化=复利年化；日胜率=日收益为正的交易日占比；超额日胜率=跑赢沪深300的交易日占比；已扣全部成本。",
+        },
+        {
+          label: "最终执行参数", value: (finalKey || "—") + (cfgSame === true ? " ✓" : ""), cls: cfgSame === false ? "down" : (cfgSame === true ? "up" : ""),
+          note: `写入 config/factor_weights.json（version: ${esc((bf.config_version || (cfgSame === true ? "weights-" + finalKey : "—")))}) · 与配置一致：${cfgSame === true ? "是" : cfgSame === false ? "否（待云端/本地重新评估同步）" : "以云端为准"}`,
+          tip: "打分与回测直接使用 config/factor_weights.json；执行选优流程（云端 tune.yml 或本地 ai_tune_eval.py）后，最优轮次参数会写入该文件。",
+        },
+        {
+          label: "评估规则", value: `${Object.keys(rule.weights || {}).length} 项加权`, cls: "",
+          note: ruleTxt || "—",
+          tip: (rule.window_note || "") + " " + (rule.method || ""),
+        },
+      ];
+      sum.innerHTML = cards.map((c) => `
+        <div class="sum-card">
+          <div class="sum-label">${esc(c.label)}${c.tip ? `<span class="info-tip" tabindex="0" data-tip="${esc(c.tip)}" aria-label="指标说明">i</span>` : ""}</div>
+          <div class="sum-value ${c.cls}">${esc(c.value)}</div>
+          <div class="sum-note">${esc(c.note)}</div>
+        </div>`).join("");
+    }
+    const head = `<thead><tr>
+        <th>轮次 / 版本</th><th>来源</th><th class="hide-sm">日期</th><th>变更 / 摘要</th>
+        <th class="num">年化收益</th><th class="num hide-sm">年化超额</th><th class="num">最大回撤</th>
+        <th class="num hide-sm">Sharpe</th><th class="num">日胜率</th><th class="num hide-sm">超额胜率</th>
+        <th class="num">综合评分</th><th>评估结论</th>
+      </tr></thead>`;
+    const body = rows.map((r) => {
+      const m = r.metrics || {};
+      const isBest = r.is_best || (r.key === view.best_key && r.score != null);
+      const src = r.source === "ai" ? '<span class="tag ok">AI 调参</span>' : '<span class="tag">人工</span>';
+      let verdict;
+      if (r.pending) {
+        verdict = `<span class="tag warn">待评估</span> <span class="muted small">${esc(AO ? AO.tuningEvalText(r) : "")}</span>`;
+      } else if (r.score == null) {
+        verdict = '<span class="muted small">待评估</span>';
+      } else if (isBest) {
+        verdict = '<span class="tag ok">★ 最优 · 最终执行参数</span>';
+      } else {
+        verdict = `<span class="muted small">第 ${esc(r.rank || "—")} 名 · 未采用</span>`;
+      }
+      const aiSummary = r.ai && r.ai.summary ? `<div class="muted small tune-ai-sum">${esc(String(r.ai.summary).slice(0, 90))}</div>` : "";
+      const req = r.ai && r.ai.request ? ` · 额外需求：${esc(String(r.ai.request).slice(0, 60))}` : "";
+      return `<tr class="${isBest ? "bt-row-active tune-row-best" : ""}${r.pending ? " tune-row-pending" : ""}" data-tune-key="${esc(r.key)}">
+        <td><b>第 ${esc(r.round)} 轮</b><br><span class="muted small">${esc(r.key)}</span></td>
+        <td>${src}</td>
+        <td class="hide-sm">${esc(r.date || "—")}</td>
+        <td class="tune-desc">${esc(r.note || "")}${req}${aiSummary}${r.pending && r.status === "failed" ? ` <button class="btn ghost tune-resubmit" type="button" data-tune-resubmit="${esc(r.key)}">重试云端评估</button>` : ""}</td>
+        <td class="num ${clsRatio(m.annualized_return)}">${fmtSignedRatioPct(m.annualized_return)}</td>
+        <td class="num hide-sm ${clsRatio(m.excess_annualized_return)}">${fmtSignedRatioPct(m.excess_annualized_return)}</td>
+        <td class="num">${fmtSignedRatioPct(m.max_drawdown)}</td>
+        <td class="num hide-sm">${fmt(m.sharpe, 2)}</td>
+        <td class="num">${fmtRatioPct(m.daily_win_rate, 1)}</td>
+        <td class="num hide-sm">${fmtRatioPct(m.excess_daily_win_rate, 1)}</td>
+        <td class="num"><b>${r.score == null ? "—" : fmt(r.score, 1)}</b></td>
+        <td>${verdict}</td>
+      </tr>`;
+    }).join("");
+    table.innerHTML = head + `<tbody>${body}</tbody>`;
+    if (finalBody) {
+      const bundleTune = DATA.tuning || {};
+      const fw = (bundleTune.final && bundleTune.final.weights && Object.keys(bundleTune.final.weights).length && (bundleTune.final.key === finalKey))
+        ? bundleTune.final.weights
+        : ((best && best.weights) || {});
+      const entries = Object.keys(fw).map((k) => [k, Number(fw[k]) || 0]);
+      const nz = entries.filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]);
+      const zeros = entries.filter((x) => x[1] <= 0).map((x) => x[0]);
+      const impl = ((DATA.factors || {}).implemented || []);
+      const labelOf = (k) => { const f = impl.find((x) => x.key === k); return f ? (f.label || k) : k; };
+      finalBody.innerHTML = `<p class="muted small">最终执行参数来源：<b>第 ${esc((best && best.round) || "—")} 轮 · ${esc(finalKey || "—")}</b>（综合评分最高）；已写入 <code>config/factor_weights.json</code>（version: ${esc((bundleTune.final && bundleTune.final.config_version) || ("weights-" + (finalKey || "")))}），打分、回测与选股均使用该参数。共 ${entries.length} 个已实现因子，其中非零权重 ${nz.length} 个。</p>
+        <div class="weights-mini">${nz.map((x) => `<span class="w-chip">${esc(labelOf(x[0]))} <b>${x[1]}</b></span>`).join("")}</div>
+        ${zeros.length ? `<details class="fold" style="margin-top:8px"><summary>权重为 0 的因子（${zeros.length} 个，因子保留、未启用）</summary><div class="fold-body"><div class="weights-mini">${zeros.map((k) => `<span class="w-chip w-chip-off">${esc(labelOf(k))} <b>0</b></span>`).join("")}</div></div></details>` : ""}
+        <div class="muted small" style="margin-top:6px">说明：综合评分用于轮次间比较（胜率/收益/回撤/Sharpe 综合），不是收益预测；历史回测不代表未来表现。</div>`;
+    }
+    if (notes) {
+      notes.innerHTML = `<p><b>评估与生效流程</b></p>` +
+        `<p>· 每轮调参记录（权重快照、说明、来源）保存在 <code>config/tuning_rounds.json</code>；评估使用真实回测管道（含 T+1、涨跌停/停牌、整手约束、佣金/印花税/过户费/滑点），近${esc(rule.window_years || 3)}年窗口（日频）。</p>` +
+        `<p>· 综合评分最高者为最优轮次，其参数写入 <code>config/factor_weights.json</code> 作为最终执行参数；其余轮次保留用于对照，可复现、可回溯。</p>` +
+        `<p>· 新轮次由「AI 调参」生成候选参数后提交云端评估（GitHub Actions <code>tune.yml</code>，真实回测，约 5~10 分钟）；未配置 GitHub Token 时仅在本地记录为「待评估」，不影响既有轮次与最终参数。</p>` +
+        `<p>· 历史轮次（第1~4轮）曾使用过不同口径与数据覆盖，评估为「同口径重演」，与当年发布数字可能有细微差异；所有历史统计不代表未来。</p>`;
+    }
+  }
+
+  // ---- AI 调参流程 ----
+  function aoGetGithubToken() {
+    if (!UC) return "";
+    try {
+      const raw = localStorage.getItem(UC.CFG_KEY);
+      const s = UC.normalizeSettings(raw);
+      return (s && s.token) || "";
+    } catch (e) { return ""; }
+  }
+  function tuneCurrentWeights() {
+    const out = {};
+    (scoresData.weights || []).forEach((r) => { if (r && r.key != null) out[String(r.key)] = Number(r.weight) || 0; });
+    return out;
+  }
+  function aiTunePrereq() {
+    if (!AO || !LocalAI || !AIProto) return { ok: false, msg: "AI 组件未加载，请刷新页面或重新构建站点" };
+    if (!aoLocalOk()) return { ok: false, msg: "AI 调参仅在本机页面可用（AI 密钥只保存在本机浏览器）" };
+    if (aiState.storageMode === "vault_locked" && !aiHasKey()) return { ok: false, msg: "密钥已加密保存待解锁：请先在「AI添加」输入口令解锁", unlock: true };
+    if (!aiHasKey()) return { ok: false, msg: "尚未配置 AI API Key：请先点击右上角「AI添加」填写并测试连接", unlock: true };
+    if (aiState.busy) return { ok: false, msg: "AI 正在执行其他任务（复盘/提案/自动分析），请稍后再试" };
+    if (autoState.tuneBusy) return { ok: false, msg: "AI 调参正在进行中，请勿重复触发" };
+    return { ok: true };
+  }
+  function aiTuneClick() {
+    const pre = aiTunePrereq();
+    if (!pre.ok) {
+      tuneSetStatus(pre.msg, "warn");
+      if (pre.unlock) aiOpenAccess(true);
+      return;
+    }
+    const view = tuningEnsure();
+    const total = view ? view.rounds.length : 0;
+    const finalKey = (view && view.final_key) || "—";
+    aiDialogOpen({
+      key: "tune-confirm",
+      title: "是否启动 AI 调参？",
+      sub: "AI 只输出受协议硬约束的提案；系统应用为候选参数后提交云端真实回测评估",
+      bodyHtml: `<p>将基于当前权重、因子 IC / 验证 / 回测摘要、调参轮次评估、实时行情与新闻，调用 AI 生成最多 5 条因子调整提案。</p>
+        <ul class="tune-rule-list">
+          <li>当前进度：已记录 <b>${esc(total)}</b> 轮调参；最终执行参数 <b>${esc(finalKey)}</b>（第 ${esc((view && view.best_row && view.best_row.round) || "—")} 轮，综合最优）。</li>
+          <li><b>既定调参规则</b>：仅调整已实现因子权重（0~2，单因子单次 ≤ ±0.2，最多 5 条）；不得改代码 / 因子公式 / 数据源 / 风控假设；每条提案必须给出本次数据中真实存在的引用；无把握可给空提案。</li>
+          <li>提案通过协议与硬约束校验后由系统应用为候选轮次 → 提交云端真实回测评估（近3年日频窗口）→ 按综合评分（收益/胜率/回撤/Sharpe）选最优 → 综合评分最高者成为最终执行参数。</li>
+          <li>本次会消耗 AI API 调用（1~2 次）；如已配置 GitHub Token 将自动触发云端回测（约 5~10 分钟），未配置则仅本地记录为「待评估」。</li>
+        </ul>`,
+      buttons: [
+        { label: "确认启动 AI 调参", cls: "btn primary", act: () => { aiTuneAskExtra(); } },
+        { label: "取消", cls: "btn ghost" },
+      ],
+    });
+  }
+  function aiTuneAskExtra() {
+    aiDialogOpen({
+      key: "tune-extra",
+      title: "本次是否有额外调参需求？（选填）",
+      sub: "会随数据一并交给 AI 作为研究约束；留空则按既定规则自动分析",
+      bodyHtml: `<label class="paper-field"><span class="paper-field-label">额外调参需求（最多 300 字）</span>
+          <textarea id="tune-extra-input" class="ai-textarea" rows="3" maxlength="300" placeholder="例如：近期更重视回撤控制 / 某因子 IC 转弱希望降权 / 不要调整低波与反转类因子 / 优先启用已有数据的因子…"></textarea></label>
+        <div class="muted small" style="margin-top:6px">提示：额外需求不会突破硬约束（权重 0~2、单次 ±0.2、最多 5 条）；AI 不荐股、不承诺收益。留空直接点「开始 AI 调参」即可。</div>`,
+      buttons: [
+        { label: "开始 AI 调参", cls: "btn primary", act: () => {
+          const el = $("tune-extra-input");
+          const extra = ((el && el.value) || "").trim().slice(0, 300);
+          aiTuneRun(extra);
+        } },
+        { label: "取消", cls: "btn ghost" },
+      ],
+    });
+    setTimeout(() => { const el = $("tune-extra-input"); if (el && el.focus) { try { el.focus(); } catch (e) { /* ignore */ } } }, 40);
+  }
+
+  function tuneEntryDialog(entry, opts) {
+    const o = opts || {};
+    const ai = entry.ai || {};
+    let statusHtml = "";
+    if (o.needToken) statusHtml = `<div class="notice" style="margin:8px 0 0"><b>未配置 GitHub Token：</b>候选轮次已记录为「待评估」。云端真实回测需在顶部「数据更新 → 更新设置」填写细粒度 Token（Actions 读写权限）后，点下方「提交云端评估」；也可点「下载候选参数 JSON」后在本地运行 <code>python scripts/ai_tune_eval.py --weights-file 文件名.json</code> 评估并更新最终参数。</div>`;
+    else if (o.submitting) statusHtml = `<div class="notice" style="margin:8px 0 0">正在提交云端回测评估（GitHub Actions <code>tune.yml</code>）…</div>`;
+    else if (o.evaluating) statusHtml = `<div class="notice" style="margin:8px 0 0"><span class="tune-spin"></span> 已提交云端回测评估：运行 <b>#${esc(entry.runId || "—")}</b> · 通常 5~10 分钟（含排队）；完成后自动更新台账与最终执行参数。${entry.runUrl ? ` <a href="${esc(entry.runUrl)}" target="_blank" rel="noopener">查看 Actions</a>` : ""}</div>`;
+    else if (o.failed) statusHtml = `<div class="notice danger" style="margin:8px 0 0"><b>云端评估提交/执行失败：</b>${esc(o.failed)}${o.failed === "no_token" ? "（未配置 GitHub Token）" : ""}</div>`;
+    else if (o.result) statusHtml = `<div class="notice ${o.result.ok ? "" : "danger"}" style="margin:8px 0 0">${esc(o.result.text)}${entry.runUrl ? ` <a href="${esc(entry.runUrl)}" target="_blank" rel="noopener">查看 Actions</a>` : ""}</div>`;
+    const changes = ai.changed || [];
+    const changesHtml = changes.length
+      ? `<ul class="tune-changes">${changes.map((c) => `<li><code>${esc(c.factor)}</code> <b>${esc(c.from)} → ${esc(c.to)}</b> <span class="muted">（${esc(c.type || "factor_weight")}）</span></li>`).join("")}</ul>`
+      : "";
+    const props = Array.isArray(ai.proposals) ? ai.proposals : [];
+    const propsHtml = props.map((p) => `<li><b>${esc(p.factor)}</b> ${esc(p.current)} → ${esc(p.proposed)}：${esc(p.rationale || "")}</li>`).join("");
+    return {
+      key: "tune-entry-" + entry.key,
+      title: `AI 调参：候选轮次 ${entry.label}（${entry.key}）`,
+      sub: `额外需求：${ai.request || "无"} · 模型 ${ai.model || "—"}`,
+      bodyHtml: `
+        <div class="tune-result-head"><b>AI 摘要：</b>${esc(ai.summary || "")}</div>
+        ${propsHtml ? `<details class="fold" open><summary>AI 提案（${props.length} 条，已通过协议校验）</summary><div class="fold-body"><ul class="tune-changes">${propsHtml}</ul></div></details>` : ""}
+        <div style="margin-top:8px"><b>已应用到当前权重（候选参数）：</b>${changesHtml || '<span class="muted">无变化</span>'}</div>
+        ${statusHtml}
+        <div class="muted small" style="margin-top:8px">候选参数记录为第 ${esc(entry.round)} 轮（${esc(entry.key)}），评估完成前不改变最终执行参数；评估由真实回测执行，综合评分最高者自动写入最终执行参数。</div>`,
+      buttons: [
+        { label: "下载候选参数 JSON", cls: "btn ghost", act: () => { tuneDownloadCandidate(entry); } },
+      ].concat((o.needToken || o.failed) ? [{ label: "提交云端评估", cls: "btn primary", act: () => { tuneManualSubmit(entry.key); } }] : [])
+        .concat([{ label: "关闭", cls: "btn ghost" }]),
+    };
+  }
+
+  function tuneDownloadCandidate(entry) {
+    try {
+      const data = {
+        key: entry.key, round: entry.round, label: entry.label, date: entry.date, note: entry.note || "",
+        source: "ai", regime: true, weights: entry.weights, ai: entry.ai || {},
+        usage: "python scripts/ai_tune_eval.py --weights-file <本文件> --key " + entry.key,
+      };
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `tuning-candidate-${entry.key}.json`;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 200);
+      tuneSetStatus("已下载候选参数 JSON（可本地运行 ai_tune_eval.py 评估）", "ok");
+    } catch (e) { tuneSetStatus("下载失败：" + ((e && e.message) || e), "warn"); }
+  }
+
+  async function tuneSubmitPending(entry, opts) {
+    const o = opts || {};
+    if (!AO || !UC) return { ok: false, error: "组件未加载，无法触发云端评估" };
+    const token = o.token != null ? o.token : aoGetGithubToken();
+    if (!token) return { ok: false, error: "no_token" };
+    const meta = {
+      label: entry.label, note: entry.note || "",
+      request: (entry.ai && entry.ai.request) || "",
+      model: (entry.ai && entry.ai.model) || "",
+      summary: (entry.ai && entry.ai.summary) || "",
+      proposals: (entry.ai && entry.ai.proposals) || [],
+      created_at: entry.created_at || "",
+      tokens: (entry.ai && entry.ai.tokens) || null,
+    };
+    entry.status = "evaluating"; entry.error = "";
+    tuneSavePending(); tuningRender();
+    try {
+      const res = await AO.startTuneRun({ token: token, roundKey: entry.key, weights: entry.weights, meta: meta, UC: UC, fetchImpl: fetch, waitMs: 2500, tries: 12 });
+      if (res && res.run) {
+        entry.runId = res.run.id || entry.runId || null;
+        entry.runUrl = res.run.html_url || entry.runUrl || "";
+        entry.status = "evaluating"; entry.error = "";
+        tuneSavePending(); tuningRender();
+        tuneStartPolling(entry.key, token, entry.runId, !!(res.attached));
+        return { ok: true, run: res.run, attached: !!res.attached };
+      }
+      entry.status = "failed"; entry.error = "已提交但 25 秒内未发现新的运行记录（GitHub 可能有延迟），可稍后重试";
+      tuneSavePending(); tuningRender();
+      return { ok: false, error: entry.error };
+    } catch (e) {
+      const msg = (e && e.message) ? e.message : String(e);
+      entry.status = "failed"; entry.error = msg;
+      tuneSavePending(); tuningRender();
+      return { ok: false, error: msg };
+    }
+  }
+
+  function tuneManualSubmit(key) {
+    const entry = autoState.pending.find((p) => String(p.key) === String(key));
+    if (!entry) { tuneSetStatus("未找到待评估的候选轮次 " + key + "（可能已在云端完成评估）", "warn"); return; }
+    if (autoState.tuneRun && autoState.tuneRun.entryKey === key) { tuneSetStatus("该轮次正在云端评估中…", "muted"); return; }
+    const token = aoGetGithubToken();
+    if (!token) {
+      tuneSetStatus("未配置 GitHub Token：请在顶部「数据更新 → 更新设置」填写（需 Actions 读写权限）", "warn");
+      if (typeof updLoadSettings === "function") updLoadSettings();
+      if (typeof updState !== "undefined") { updState.configOpen = true; if (typeof updRenderBar === "function") updRenderBar(); }
+      const cfgBox = $("update-config");
+      if (cfgBox && cfgBox.scrollIntoView) { try { cfgBox.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) { /* ignore */ } }
+      const inp = $("upd-token-input"); if (inp) { try { inp.focus(); } catch (e) { /* ignore */ } }
+      aiDialogSet(tuneEntryDialog(entry, { needToken: true }));
+      return;
+    }
+    aiDialogSet(tuneEntryDialog(entry, { submitting: true }));
+    tuneSetStatus("正在提交云端回测评估（" + entry.key + "）…", "muted");
+    tuneSubmitPending(entry, { token: token }).then((res) => {
+      if (res.ok) {
+        aiDialogSet(tuneEntryDialog(entry, { evaluating: true }));
+        tuneSetStatus("候选轮次 " + entry.key + " 已提交云端回测评估（run #" + (entry.runId || "—") + "），通常 5~10 分钟", "muted");
+      } else {
+        aiDialogSet(tuneEntryDialog(entry, { failed: res.error || "提交失败", needToken: res.error === "no_token" }));
+        tuneSetStatus("云端评估提交失败：" + (res.error || "未知错误"), "warn");
+      }
+    });
+  }
+
+  function tuneStartPolling(key, token, runId, attached) {
+    if (!UC || !runId) return;
+    if (autoState.tuneRun && autoState.tuneRun.timer) clearTimeout(autoState.tuneRun.timer);
+    autoState.tuneRun = { entryKey: key, token: token, runId: runId, timer: null, polls: 0, attached: !!attached };
+    tunePollTick();
+  }
+  async function tunePollTick() {
+    const tr = autoState.tuneRun;
+    if (!tr) return;
+    tr.polls += 1;
+    let run = null;
+    let netErr = null;
+    try { run = await UC.getRun(tr.runId, { token: tr.token }); } catch (e) { netErr = e; }
+    if (autoState.tuneRun !== tr) return;
+    const entry = autoState.pending.find((p) => String(p.key) === String(tr.entryKey));
+    if (run) {
+      if (entry) { entry.runUrl = run.html_url || entry.runUrl || ""; entry.runId = run.id || tr.runId; }
+      if (run.status === "completed") {
+        autoState.tuneRun = null;
+        await tuneOnRunFinished(tr, run, entry);
+        return;
+      }
+    }
+    if (tr.polls > 160) {
+      autoState.tuneRun = null;
+      if (entry) { entry.status = "failed"; entry.error = "云端评估轮询超时（>20 分钟），请到 Actions 查看或在表格点「重试云端评估」"; tuneSavePending(); }
+      tuningRender();
+      const cur = autoState.dialog;
+      if (cur && autoState.dialogKey === "tune-entry-" + tr.entryKey && entry) aiDialogSet(tuneEntryDialog(entry, { failed: entry.error }));
+      tuneSetStatus("云端评估超时，请稍后刷新台账或查看 Actions", "warn");
+      return;
+    }
+    if (tr.polls % 6 === 0) {
+      tuneSetStatus("云端回测评估中（" + tr.entryKey + "）… 已等待约 " + Math.round(tr.polls * 8 / 60) + " 分钟（" + (run ? "状态：" + (run.status || "queued") : (netErr ? "查询失败，重试中" : "排队中")) + "）", "muted");
+    }
+    tr.timer = setTimeout(tunePollTick, 8000);
+  }
+
+  async function tuneOnRunFinished(tr, run, entry) {
+    const key = String(tr.entryKey);
+    if (run.conclusion === "success") {
+      const ledger = await AO.fetchRemoteLedger({ timeoutMs: 8000 });
+      if (ledger) {
+        autoState.remoteLedger = ledger;
+        aoWriteJson(AO.KEYS.remoteLedger, ledger);
+      }
+      let remoteRow = ledger ? (ledger.rounds || []).find((r) => String(r.key) === key) : null;
+      if (remoteRow && remoteRow.metrics) {
+        autoState.pending = autoState.pending.filter((p) => String(p.key) !== key);
+        tuneSavePending();
+      } else if (entry) {
+        entry.status = "failed";
+        entry.error = "运行成功但未能读取云端最新台账（网络/缓存延迟），请稍候点「刷新台账」；若仍无记录请查看 Actions 日志";
+        tuneSavePending();
+      }
+      tuningRender();
+      if (typeof renderBtSelection === "function" && backtest && backtest.available) renderBtSelection();
+      const view = tuningEnsure();
+      const row = view.rounds.find((r) => String(r.key) === key);
+      const isBest = view.best_key === key;
+      const resText = row && row.score != null
+        ? (isBest
+          ? `评估完成：本轮（${key}）综合评分 ${fmt(row.score, 1)}，第 1 名 → 已成为最终执行参数（已写入 config/factor_weights.json，并同步到打分与页面）。`
+          : `评估完成：本轮（${key}）综合评分 ${fmt(row.score, 1)}（第 ${row.rank} 名），低于当前最优 ${view.best_key}（${fmt((view.best_row && view.best_row.score) || 0, 1)}），未替换最终执行参数；已记录到调参台账。`)
+        : "运行成功，但暂未读取到本轮评估结果；请稍候点「刷新台账」。";
+      tuneSetStatus(resText, isBest ? "ok" : "muted");
+      const cur = autoState.dialog;
+      if (entry && cur && autoState.dialogKey === "tune-entry-" + key) {
+        aiDialogSet(tuneEntryDialog(entry, { result: { ok: isBest, text: resText } }));
+      } else if (entry) {
+        // 弹窗已关闭：用一条明确提示告知结果
+        aiDialogOpen({ key: "tune-entry-" + key, title: "AI 调参评估完成", sub: "云端真实回测评估结果", bodyHtml: `<div class="notice ${isBest ? "" : ""}" style="margin:0"><b>${esc(resText)}</b></div>`, buttons: [{ label: "查看调参记录", cls: "btn", act: () => { try { activateTab("tab-4", true); } catch (e) { /* ignore */ } } }, { label: "关闭", cls: "btn ghost" }] });
+      }
+      return;
+    }
+    const cLabel = UC ? UC.conclusionLabel(run.conclusion) : String(run.conclusion);
+    if (entry) {
+      entry.status = "failed";
+      entry.error = "云端评估运行未成功（" + cLabel + "），可查看 Actions 日志或在表格点「重试云端评估」";
+      entry.runUrl = run.html_url || entry.runUrl || "";
+      tuneSavePending();
+    }
+    tuningRender();
+    tuneSetStatus("云端评估未成功：" + cLabel, "warn");
+    const cur = autoState.dialog;
+    if (entry && cur && autoState.dialogKey === "tune-entry-" + key) aiDialogSet(tuneEntryDialog(entry, { failed: entry.error }));
+  }
+
+  async function aiTuneRun(extra) {
+    if (autoState.tuneBusy) return;
+    const pre = aiTunePrereq();
+    if (!pre.ok) { tuneSetStatus(pre.msg, "warn"); if (pre.unlock) aiOpenAccess(true); return; }
+    autoState.tuneBusy = true;
+    autoState.tuneStatus = "正在按 AI 协议生成调参提案…（1~2 次 AI 调用）";
+    aiDialogOpen({
+      key: "tune-progress", dismissible: false,
+      title: "AI 调参进行中…", sub: `额外需求：${extra || "无（按既定规则自动分析）"}`,
+      bodyHtml: `<div class="tune-progress" id="tune-progress">${esc(autoState.tuneStatus)}</div>
+        <div class="muted small" style="margin-top:8px">步骤：① AI 分析并生成受约束提案 → ② 协议 + 硬约束校验 → ③ 应用到当前权重生成候选轮次 → ④ 云端真实回测评估（近3年日频窗口）→ ⑤ 综合评分选最优，写入最终执行参数。</div>`,
+      buttons: [],
+    });
+    tuneSetStatus("AI 调参中：正在调用 AI 生成提案…", "muted");
+    const t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    try {
+      const payload = LocalAI.buildProposalPayload(DATA);
+      const view = tuningEnsure();
+      payload.user_request = extra || "";
+      payload.final_key = view ? view.final_key : null;
+      payload.tuning_rounds = (view ? view.rounds : []).slice(-8).map((r) => ({
+        round: r.round, key: r.key, label: r.label,
+        ann: r.metrics ? r.metrics.annualized_return : null,
+        excess: r.metrics ? r.metrics.excess_annualized_return : null,
+        mdd: r.metrics ? r.metrics.max_drawdown : null,
+        sharpe: r.metrics ? r.metrics.sharpe : null,
+        win_rate: r.metrics ? r.metrics.daily_win_rate : null,
+        score: r.score == null ? null : r.score,
+        best: !!r.is_best,
+      }));
+      if (autoState.snapshot) {
+        const s = autoState.snapshot;
+        payload.realtime = {
+          fetched_at: s.fetched_at, quote_time: s.quote_time, market_status: s.market_status,
+          indices: (s.indices || []).map((x) => ({ name: x.name, price: x.price, pct: x.pct })),
+          breadth: s.breadth,
+          sectors_top: (s.sectors_top || []).slice(0, 4).map((x) => ({ name: x.name, pct: x.pct, main_net_yi: x.main_net_yi })),
+        };
+      } else {
+        payload.realtime = { available: false, note: "未抓取实时行情（可在顶部开启自动分析或点击「立即刷新行情」）" };
+      }
+      payload.tuning_rules = [
+        "只能调整 payload.weights 中已存在的因子；权重范围 0~2；单因子单次变化 ≤0.2；最多 5 条提案；不得改代码 / 因子公式 / 数据源 / 风控假设。",
+        "本轮提案会由系统应用到当前权重生成候选轮次，并提交云端真实回测评估（近3年日频窗口）：综合评分 = 年化35% + 超额25% + 日胜率15% + 超额胜率5% + 回撤10% + Sharpe10%，综合评分最高者成为最终执行参数。",
+        "若数据不足以支持调整，proposals 可为空数组；不得为凑数强行调整；每条提案必须给出本次 payload 中真实存在的引用 evidence_refs。",
+        "优先选择证据最强、预期影响最明确的 1~5 条调整；不得声称任何调整已生效。",
+      ];
+      const out = await AIProto.runTask({ task: "factor_proposal", payload: payload, settings: aiState.settings, callChat: LocalAI.callChat });
+      const res = out.res || {};
+      const validation = out.validation || { ok: false, errors: ["校验器无返回"], warnings: [], code: "protocol" };
+      const ms = Math.round(((typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()) - t0);
+      const usage = res.usage || {};
+      if (!validation.ok) {
+        autoState.tuneBusy = false;
+        const errs = (validation.errors || []).slice(0, 6).map((e) => esc(String(e))).join("；");
+        const leak = validation.code === "key_leak";
+        aiDialogSet({
+          key: "tune-fail", title: leak ? "检测到疑似密钥泄露：已拒绝展示" : "AI 提案未通过协议校验", sub: "未产生任何生效结果（权重与台账均未修改）",
+          bodyHtml: `<div class="notice ${leak ? "danger" : ""}" style="margin:0"><b>原因：</b>${errs || "输出不符合协议"}<div class="muted small" style="margin-top:4px">处理建议：可点「重新调参」重试；若反复失败，可更换模型或检查页面数据是否缺失。${leak ? " 请立即到供应商控制台作废并重新生成密钥。" : ""}</div></div>`,
+          buttons: [
+            { label: "重新调参", cls: "btn", act: () => { aiTuneClick(); } },
+            { label: "关闭", cls: "btn ghost" },
+          ],
+        });
+        tuneSetStatus("AI 提案未通过协议校验，未生效（可重试）", "warn");
+        return;
+      }
+      const parsed = res.parsed || {};
+      const proposals = Array.isArray(parsed.proposals) ? parsed.proposals : [];
+      if (!proposals.length) {
+        autoState.tuneBusy = false;
+        aiDialogSet({
+          key: "tune-empty", title: "AI 本次未提出调整（proposals 为空）", sub: "未创建新轮次，权重与台账保持不变",
+          bodyHtml: `<div class="tune-result-head"><b>AI 摘要：</b>${esc(String(parsed.summary || ""))}</div>` +
+            aiListBlock("数据缺口", parsed.data_gaps) +
+            `<div class="notice" style="margin:8px 0 0">AI 认为当前数据下无需调整（或证据不足）。可补充「额外调参需求」后重试。</div>`,
+          buttons: [
+            { label: "重新调参", cls: "btn", act: () => { aiTuneClick(); } },
+            { label: "关闭", cls: "btn ghost" },
+          ],
+        });
+        tuneSetStatus("AI 未提出调整建议：未创建新轮次（权重不变）", "ok");
+        return;
+      }
+      const applied = AO.applyProposals(tuneCurrentWeights(), proposals);
+      if (!applied.changes.length) {
+        autoState.tuneBusy = false;
+        aiDialogSet({
+          key: "tune-nochange", title: "提案未产生实际权重变化", sub: "所有提案均被硬约束拒绝或与当前权重相同",
+          bodyHtml: `<div class="tune-result-head"><b>AI 摘要：</b>${esc(String(parsed.summary || ""))}</div>
+            <div class="muted small" style="margin-top:6px">被拒绝的提案：${esc((applied.rejected || []).map((r) => `${r.factor}（${r.reason}）`).join("；") || "无")}</div>`,
+          buttons: [
+            { label: "重新调参", cls: "btn", act: () => { aiTuneClick(); } },
+            { label: "关闭", cls: "btn ghost" },
+          ],
+        });
+        tuneSetStatus("AI 提案未产生实际权重变化，未创建新轮次", "warn");
+        return;
+      }
+      // 创建候选轮次（先本地记录为待评估）
+      const view2 = tuningEnsure();
+      const nk = AO.nextRoundKey(view2 ? view2.rounds : []);
+      const nowMs = Date.now();
+      const today = AO.bjParts(nowMs).date;
+      const label = `第${nk.round}轮 · AI 调参`;
+      const entry = {
+        round: nk.round, key: nk.key, label: label, date: today,
+        note: String(parsed.summary || "AI 调参").slice(0, 110),
+        weights: applied.weights, created_at: AO.bjText(nowMs),
+        status: "pending_ci", error: "", runId: null, runUrl: "",
+        ai: {
+          request: extra || "", model: res.model || "", summary: String(parsed.summary || ""),
+          proposals: proposals.map((p) => ({
+            type: p.type, factor: p.factor, current: p.current, proposed: p.proposed,
+            rationale: String(p.rationale || "").slice(0, 180),
+            risks: Array.isArray(p.risks) ? p.risks.slice(0, 2) : [],
+          })),
+          changed: applied.changes,
+          created_at: AO.bjText(nowMs),
+          tokens: usage.total_tokens == null ? null : usage.total_tokens,
+        },
+      };
+      autoState.pending = autoState.pending.filter((p) => String(p.key) !== String(entry.key)).concat([entry]);
+      tuneSavePending();
+      tuningRender();
+      autoState.tuneBusy = false;
+      const token = aoGetGithubToken();
+      if (!token) {
+        aiDialogSet(tuneEntryDialog(entry, { needToken: true }));
+        tuneSetStatus(`已生成候选轮次 ${entry.key}（待云端回测评估；未配置 GitHub Token）`, "warn");
+        return;
+      }
+      aiDialogSet(tuneEntryDialog(entry, { submitting: true }));
+      tuneSetStatus(`候选轮次 ${entry.key} 已生成，正在提交云端回测评估…`, "muted");
+      const sub = await tuneSubmitPending(entry, { token: token });
+      if (sub.ok) {
+        aiDialogSet(tuneEntryDialog(entry, { evaluating: true }));
+        tuneSetStatus(`候选轮次 ${entry.key} 已提交云端回测评估（run #${entry.runId || "—"}），通常 5~10 分钟`, "muted");
+      } else {
+        aiDialogSet(tuneEntryDialog(entry, { failed: sub.error || "提交失败", needToken: sub.error === "no_token" }));
+        tuneSetStatus("云端评估提交失败：" + (sub.error || "未知错误"), "warn");
+      }
+    } catch (e) {
+      autoState.tuneBusy = false;
+      const msg = aiErrorText(e);
+      aiDialogSet({
+        key: "tune-fail", title: "AI 调参失败", sub: "未产生生效结果",
+        bodyHtml: `<div class="notice danger" style="margin:0"><b>原因：</b>${esc(msg)}</div>`,
+        buttons: [
+          { label: "重试", cls: "btn", act: () => { aiTuneClick(); } },
+          { label: "关闭", cls: "btn ghost" },
+        ],
+      });
+      tuneSetStatus("AI 调参失败：" + msg, "warn");
+    } finally {
+      autoState.tuneBusy = false;
+      tuningRender();
+    }
+  }
+
+  // ---- 初始化与事件绑定 ----
+  function aoOnKeyChanged() {
+    aoRenderAutoBar();
+    if (autoState.enabled && AO && aoLocalOk() && aiHasKey()) aoTick();
+    if (autoState.dialog === null) return;
+  }
+
+  function aoInit() {
+    if (!AO) { aoRenderAutoBar(); return; }
+    aoLoad();
+    const tog = $("auto-analysis-toggle");
+    if (tog) tog.addEventListener("change", () => {
+      const ok = aoSetAuto(tog.checked);
+      if (!ok) tog.checked = !!autoState.enabled;
+    });
+    const refreshBtn = $("refresh-now-btn");
+    if (refreshBtn) refreshBtn.addEventListener("click", () => { aoAskRefreshNow(); });
+    const repBtn = $("auto-report-toggle");
+    if (repBtn) repBtn.addEventListener("click", () => {
+      autoState.reportOpen = !autoState.reportOpen;
+      aoRenderReport();
+      aoRenderAutoBar();
+    });
+    const repBox = $("auto-report");
+    if (repBox) repBox.addEventListener("click", (e) => {
+      if (e.target && e.target.id === "auto-report-close") {
+        autoState.reportOpen = false;
+        aoRenderReport();
+        aoRenderAutoBar();
+      }
+    });
+    const tuneBtn = $("ai-tune-btn");
+    if (tuneBtn) tuneBtn.addEventListener("click", () => { aiTuneClick(); });
+    const tuneRefresh = $("tune-refresh-btn");
+    if (tuneRefresh) tuneRefresh.addEventListener("click", () => {
+      tuneSetStatus("正在读取云端最新台账…", "muted");
+      tuneRefreshRemote(false);
+    });
+    const tuneTable = $("bt-tuning-table");
+    if (tuneTable) tuneTable.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-tune-resubmit]") : null;
+      if (btn) { e.preventDefault(); tuneManualSubmit(btn.dataset.tuneResubmit); }
+    });
+    const dlgClose = $("ai-dialog-close");
+    if (dlgClose) dlgClose.addEventListener("click", () => aiDialogClose());
+    const dlgBd = $("ai-dialog-backdrop");
+    if (dlgBd) dlgBd.addEventListener("click", (e) => { if (e.target === dlgBd) aiDialogClose(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && autoState.dialog) aiDialogClose(); });
+
+    aoRenderAutoBar();
+    aoRenderReport();
+    if (autoState.enabled) { aoStartTimer(); }
+    tuningRender();
+    // 静默同步云端最新台账（离线/失败则沿用内置台账与缓存）
+    tuneRefreshRemote(true);
+  }
+
   // ================= 初始化 =================
   renderTop();
   renderScoreSummary();
@@ -4582,6 +5719,7 @@
   renderLadder();
   renderConceptDeep();
   renderBacktest();
+  aoInit();
   renderSignals();
   renderPaper();
   renderMonitor();

@@ -16,4 +16,4 @@
 - quantlab.web_build 生成静态站点数据（bundle.js，可 file:// 直接打开）
 """
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"

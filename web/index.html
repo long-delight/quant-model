@@ -89,6 +89,24 @@
     </div>
   </div>
 
+  <!-- AI 自动分析：开关 + 立即刷新行情 + 状态提示 + 最新报告 -->
+  <div class="auto-shell" id="auto-shell">
+    <div class="auto-bar" id="auto-bar">
+      <div class="auto-main">
+        <span class="auto-kicker">AI 自动分析</span>
+        <label class="switch" id="auto-switch-label" title="开启后：交易时段每 5 分钟抓取一次实时行情；工作日 09:00 / 12:40 / 14:30 / 21:00 自动抓取行情与消息并生成 AI 分析、报告与建议。关闭即停止全部定时任务。">
+          <input type="checkbox" id="auto-analysis-toggle" />
+          <span class="switch-slider" aria-hidden="true"></span>
+          <span class="switch-label" id="auto-analysis-state">已关闭</span>
+        </label>
+        <button class="btn ghost" id="refresh-now-btn" type="button" title="立即抓取一次实时行情与消息，并调用 AI 生成分析（会消耗一次 API 调用）">立即刷新行情</button>
+        <button class="btn ghost hidden" id="auto-report-toggle" type="button" aria-expanded="false">最新报告</button>
+      </div>
+      <div class="auto-status" id="auto-status" aria-live="polite">—</div>
+    </div>
+    <div class="auto-report hidden" id="auto-report" aria-live="polite"></div>
+  </div>
+
   <nav class="tabs" id="tabs" role="tablist" aria-label="功能分区">
     <button class="tab active" role="tab" aria-selected="true" data-tab="tab-1"><i>01</i>选股打分</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="tab-2"><i>02</i>大盘广度 &amp; 板块</button>
@@ -456,6 +474,36 @@
       <div class="notice hidden" id="bt-unavailable"></div>
       <div id="bt-body" class="hidden">
         <div class="summary-grid" id="bt-summary"></div>
+
+      <div class="tune-bar" id="tune-bar">
+        <div class="tune-bar-info">
+          <b>因子调参</b>
+          <span class="muted small" id="tune-bar-note">点击「AI 调参」→ 确认启动 → 填写本次是否有额外调参需求 → AI 按既定规则（协议硬约束：权重 0~2、单次 ±0.2、最多 5 条、必须引用数据）生成提案；候选参数经云端真实回测评估后，按综合评分（胜率/收益/回撤/Sharpe）更新最优轮次与最终执行参数。</span>
+          <span class="tune-status" id="tune-status" aria-live="polite"></span>
+        </div>
+        <div class="tune-bar-actions">
+          <button class="btn primary" id="ai-tune-btn" type="button" title="启动 AI 调参（会消耗 AI API 调用；候选参数由云端回测评估）">AI 调参</button>
+          <button class="btn ghost" id="tune-refresh-btn" type="button" title="重新读取云端最新调参台账">刷新台账</button>
+        </div>
+      </div>
+
+      <div class="card" id="bt-tuning-card">
+        <div class="bt-toolbar" style="margin-bottom:2px">
+          <div>
+            <h3>调参记录与评估：综合胜率 / 收益率选出最优轮次 → 最终执行参数</h3>
+            <p class="muted small" id="bt-tuning-note">—</p>
+          </div>
+          <div class="head-chips" id="bt-tuning-chips"></div>
+        </div>
+        <div class="summary-grid" id="bt-tuning-summary" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))"></div>
+        <div class="table-wrap"><table class="data-table bt-table" id="bt-tuning-table"></table></div>
+        <details class="fold" id="bt-final-fold">
+          <summary>最终执行参数明细（点开查看各因子权重与生效状态）</summary>
+          <div class="fold-body" id="bt-final-body"></div>
+        </details>
+        <div class="notes" id="bt-tuning-notes"></div>
+      </div>
+
       <details class="fold" id="bt-defs-fold">
         <summary>指标解析：含义 · 计算口径 · 怎么读（点开查看全部指标说明）</summary>
         <div class="fold-body">
@@ -974,6 +1022,21 @@
     </div>
   </div>
 
+  <!-- 通用 AI 对话框：确认 / 额外需求 / 调参进度与结果 -->
+  <div class="modal-backdrop hidden" id="ai-dialog-backdrop" aria-hidden="true">
+    <div class="modal ai-dialog" role="dialog" aria-modal="true" aria-labelledby="ai-dialog-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="ai-dialog-title">—</h3>
+          <p class="muted small" id="ai-dialog-sub"></p>
+        </div>
+        <button class="icon-btn" id="ai-dialog-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="ai-dialog-body"></div>
+      <div class="modal-body ai-dialog-actions" id="ai-dialog-actions" style="padding-top:0"></div>
+    </div>
+  </div>
+
   <script src="data/bundle.js"></script>
   <script>
     /* 手动更新完成后：若本标签页存有更新的数据包（quantlab.bundle.v1，且 generated_at 比当前新），用它覆盖 window.QUANT_DATA */
@@ -994,6 +1057,7 @@
   <script src="assets/monitor.js"></script>
   <script src="assets/ai-protocol.js"></script>
   <script src="assets/ai-local.js"></script>
+  <script src="assets/ai-ops.js"></script>
   <script src="assets/update.js"></script>
   <script src="assets/stock-detail.js"></script>
   <script src="assets/board-members.js"></script>

@@ -31,7 +31,7 @@ import math
 import sqlite3
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from statistics import NormalDist
 from typing import Callable
 
@@ -995,6 +995,39 @@ def _split_positions(n_signals: int, frac: float) -> int:
     return max(1, min(n_signals - 1, int(n_signals * frac)))
 
 
+def sampled_window_start(dates: list[str] | np.ndarray, years: int = 3, step: int = 5) -> str | None:
+    """近 N 年窗口起点（与页面净值曲线采样网格对齐：回测末日倒推 N 年后的第一个采样点）。
+
+    页面净值曲线从回测首日起每 `step` 个交易日采样一次；窗口首日取「最后一个采样网格中
+    >= 结束日 - N 年」的第一个点，使页面 KPI 卡、调参评估表与图表窗口完全一致。
+    """
+    if len(dates) == 0:
+        return None
+    end = str(dates[-1])[:10]
+    try:
+        y, m, d = (int(x) for x in end.split("-"))
+        yy = y - int(years)
+        try:
+            start = date(yy, m, d).isoformat()
+        except ValueError:
+            start = date(yy, m, 28).isoformat()
+    except Exception:  # noqa: BLE001
+        return None
+    first_idx = None
+    for i, x in enumerate(dates):
+        if str(x) >= start:
+            first_idx = i
+            break
+    if first_idx is None:
+        return None
+    step = max(1, int(step))
+    # 对齐到采样网格（0, step, 2*step, ...），并保证不超过最后一天
+    snapped = ((first_idx + step - 1) // step) * step
+    if snapped >= len(dates):
+        snapped = len(dates) - 1
+    return str(dates[snapped])[:10]
+
+
 def _slice_result_metrics(result: dict, start_date: str | None = None, end_date: str | None = None) -> dict:
     dates = np.array(result["dates"], dtype=object)
     mask = np.ones(len(dates), dtype=bool)
@@ -1011,6 +1044,9 @@ def _pack_strategy_result(result: dict, split_date: str, cfg: BacktestConfig, cu
     full = compute_metrics(result["equity"], result["bench"])
     is_m = _slice_result_metrics(result, end_date=split_date)
     oos_m = _slice_result_metrics(result, start_date=split_date)
+    # v0.21：近3年窗口指标（日频，起点与净值曲线采样网格对齐），供页面 KPI 卡与调参评估统一使用
+    win_start = sampled_window_start(result["dates"], years=3, step=curve_step)
+    win_m = _slice_result_metrics(result, start_date=win_start) if win_start else {}
     # v0.19：与曲线同采样步长的累计成本序列（前端按 3 年窗口取差值得到窗口成本）
     cost_curve: list[float] = []
     cs = result.get("cost_series")
@@ -1025,10 +1061,12 @@ def _pack_strategy_result(result: dict, split_date: str, cfg: BacktestConfig, cu
             "full": _round_metrics(full),
             "in_sample": _round_metrics(is_m),
             "out_of_sample": _round_metrics(oos_m),
+            "window": _round_metrics(win_m),
         },
         "curve": _curve_points(result["dates"], result["equity"], result["bench"], step=curve_step),
         "cost_curve": cost_curve,
         "stats": {
+            "window_start_date": win_start,
             "rebalances": result["rebalances"],
             "trades": result["trades"],
             "costs": _safe_float(result["costs"], 2),

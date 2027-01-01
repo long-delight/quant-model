@@ -36,6 +36,77 @@ def _jloads(value, default):
         return default
 
 
+def build_tuning_payload(weight_history: dict | None) -> dict:
+    """合并调参台账（config/tuning_rounds.json）与 weight_history 评估结果，供页面展示调参评估表与最终执行参数。"""
+    from . import tuning as T
+
+    try:
+        ledger = T.load_ledger()
+    except Exception as exc:  # noqa: BLE001 - 台账不可用不影响主构建
+        return {"available": False, "reason": f"读取调参台账失败：{exc}", "rounds": []}
+    wh = weight_history if isinstance(weight_history, dict) else {}
+    ev = wh.get("evaluation") if isinstance(wh.get("evaluation"), dict) else {}
+    wh_rows = {str(r.get("key")): r for r in (ev.get("rows") or []) if isinstance(r, dict)}
+    wh_versions = {str(v.get("key")): v for v in (wh.get("versions") or []) if isinstance(v, dict)}
+    rounds_out = []
+    for row in sorted(ledger.get("rounds") or [], key=lambda x: int(x.get("round") or 0)):
+        key = str(row.get("key"))
+        wrow = wh_rows.get(key) or {}
+        ver = wh_versions.get(key) or {}
+        metrics = row.get("metrics") or wrow.get("metrics") or ver.get("window_metrics") or None
+        full = row.get("full_metrics") or (ver.get("metrics") if ver.get("metrics") else None)
+        score = row.get("score") if row.get("score") is not None else wrow.get("score")
+        rank = row.get("rank") if row.get("rank") is not None else wrow.get("rank")
+        ai = row.get("ai") if isinstance(row.get("ai"), dict) else None
+        rounds_out.append({
+            "round": row.get("round"), "key": key, "label": row.get("label") or key,
+            "date": row.get("date") or "", "note": row.get("note") or "",
+            "source": row.get("source") or "manual", "regime": bool(row.get("regime", True)),
+            "weights": row.get("weights") or {},
+            "metrics": metrics, "full_metrics": full,
+            "score": score, "rank": rank,
+            "evaluated_at": row.get("evaluated_at") or None,
+            "ai": ai,
+        })
+    best_key = ledger.get("best_key") or ev.get("best_key")
+    best_row = next((r for r in rounds_out if r["key"] == str(best_key)), None)
+    if best_row is not None:
+        for r in rounds_out:
+            r["is_best"] = r["key"] == str(best_key)
+    else:
+        for r in rounds_out:
+            r["is_best"] = False
+    final = wh.get("final") if isinstance(wh.get("final"), dict) else {}
+    matches_cfg = final.get("matches_config") if "matches_config" in final else None
+    final_weights = {}
+    try:
+        final_weights = T._all_factor_weights(best_row.get("weights") or {}) if best_row else {}
+        if best_row is not None and matches_cfg is None:
+            matches_cfg = T.weights_match(best_row.get("weights") or {})
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "available": bool(rounds_out),
+        "version": ledger.get("version") or "tuning-v1",
+        "updated_at": ledger.get("updated_at") or None,
+        "rule": ledger.get("rule") or T.DEFAULT_RULE,
+        "best_key": str(best_key) if best_key else None,
+        "best_round": best_row.get("round") if best_row else None,
+        "final_key": str(best_key) if best_key else None,
+        "final": {
+            "key": str(best_key) if best_key else None,
+            "round": best_row.get("round") if best_row else None,
+            "label": best_row.get("label") if best_row else None,
+            "score": best_row.get("score") if best_row else None,
+            "weights": final_weights,
+            "matches_config": matches_cfg,
+            "config_version": final.get("config_version") or None,
+        },
+        "rounds": rounds_out,
+    }
+
+
+
 def build_bundle(conn: sqlite3.Connection) -> dict:
     trade_date = store.get_meta(conn, "scoring_trade_date") or store.get_meta(conn, "latest_trade_date")
     if not trade_date:
@@ -137,6 +208,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
     weight_history = _jloads(store.get_meta(conn, "weight_history"), None)
     if weight_history and weight_history.get("available"):
         backtest["weight_history"] = weight_history
+    tuning_payload = build_tuning_payload(weight_history)
     factor_v2 = _jloads(store.get_meta(conn, "factor_v2_report"), {"available": False, "reason": "尚未运行 v2 定义验证"})
     signals = _jloads(store.get_meta(conn, "signal_report"), {"available": False, "reason": "尚未运行个股 K 线与买卖点扫描"})
     paper = build_paper_payload(conn, signals)
@@ -207,6 +279,7 @@ def build_bundle(conn: sqlite3.Connection) -> dict:
         },
         "market": market,
         "backtest": backtest,
+        "tuning": tuning_payload,
         "factor_v2": factor_v2,
         "signals": signals,
         "paper": paper,

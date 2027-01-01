@@ -253,6 +253,68 @@ def validate_daily_review(parsed: Any, payload: Mapping[str, Any] | None = None,
     return errors
 
 
+def validate_market_brief(parsed: Any, payload: Mapping[str, Any] | None = None, protocol: dict | None = None) -> list[str]:
+    """自动市场分析（market_brief）：与前端 ai-protocol.js 的 validateMarketBrief 保持一致。"""
+    p = protocol or load_protocol()
+    errors: list[str] = []
+    if not isinstance(parsed, Mapping):
+        return ["输出必须是 JSON 对象"]
+    spec = p["tasks"]["market_brief"]
+    limits = spec.get("max_items") or {}
+    disc = p["content_boundaries"]["disclaimer"]
+
+    summary = parsed.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        errors.append("summary 必须是非空字符串")
+    elif len(summary) > int(limits.get("summary") or 180):
+        errors.append(f"summary 超过 {limits.get('summary') or 180} 字")
+
+    kp = parsed.get("key_points")
+    if not isinstance(kp, list):
+        errors.append("key_points 必须是字符串数组")
+    else:
+        if len(kp) > int(limits.get("key_points") or 6):
+            errors.append(f"key_points 最多 {limits.get('key_points') or 6} 条")
+        kp_max = int(limits.get("key_point_chars") or 90)
+        for i, x in enumerate(kp):
+            if not isinstance(x, str) or not x.strip():
+                errors.append(f"key_points[{i}] 必须是非空字符串")
+            elif len(x) > kp_max:
+                errors.append(f"key_points[{i}] 超过 {kp_max} 字")
+
+    sug = parsed.get("suggestions")
+    if not isinstance(sug, list):
+        errors.append("suggestions 必须是字符串数组")
+    else:
+        if len(sug) > int(limits.get("suggestions") or 5):
+            errors.append(f"suggestions 最多 {limits.get('suggestions') or 5} 条")
+        sg_max = int(limits.get("suggestion_chars") or 90)
+        for i, x in enumerate(sug):
+            if not isinstance(x, str) or not x.strip():
+                errors.append(f"suggestions[{i}] 必须是非空字符串")
+            elif len(x) > sg_max:
+                errors.append(f"suggestions[{i}] 超过 {sg_max} 字")
+        if len(sug) == 0:
+            errors.append("suggestions 至少 1 条（若无建议请在 risks 说明，不能留空）")
+
+    _check_string_list(parsed, "risks", int(limits.get("risks") or 4), errors)
+    _check_string_list(parsed, "data_gaps", int(limits.get("data_gaps") or 4), errors)
+
+    if "citations" not in parsed:
+        errors.append("缺少 citations 字段（事实性结论需给出数据/新闻引用）")
+    else:
+        _check_citations(parsed.get("citations"), payload, p, errors)
+        if isinstance(parsed.get("citations"), list) and len(parsed["citations"]) == 0:
+            gaps = parsed.get("data_gaps")
+            if not (isinstance(gaps, list) and len(gaps) > 0):
+                errors.append("citations 为空时必须在 data_gaps 说明原因")
+
+    comp = parsed.get("compliance")
+    if comp != disc:
+        errors.append(f"compliance 必须为固定文本「{disc}」")
+    return errors
+
+
 def validate_factor_proposal(parsed: Any, payload: Mapping[str, Any] | None = None, protocol: dict | None = None) -> list[str]:
     p = protocol or load_protocol()
     errors: list[str] = []
@@ -412,6 +474,8 @@ def validate_output(
         return {"ok": False, "errors": ["输出包含疑似 API 密钥片段，已拒绝展示"], "warnings": [], "code": "key_leak"}
     if task_name == "daily_review":
         errors = validate_daily_review(parsed, payload, p)
+    elif task_name == "market_brief":
+        errors = validate_market_brief(parsed, payload, p)
     elif task_name == "factor_proposal":
         errors = validate_factor_proposal(parsed, payload, p)
     elif task_name == "freeform":
