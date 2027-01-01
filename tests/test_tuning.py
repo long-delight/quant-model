@@ -198,10 +198,29 @@ class TestLedgerSeed(unittest.TestCase):
         self.assertEqual(out["best_key"], "v1.4")
         self.assertEqual(out["final"]["matches_config"], True)
         row = next(r for r in out["rounds"] if r["key"] == "v1.4")
-        self.assertEqual(row["score"], 90.98)
-        self.assertAlmostEqual(row["metrics"]["annualized_return"], 0.16)
+        led = T.load_ledger()
+        v14 = next(r for r in led["rounds"] if r["key"] == "v1.4")
+        # 台账已含评估时以台账为准（评估结论不被临时 wh 覆盖）
+        self.assertEqual(row["score"], v14["score"])
+        self.assertAlmostEqual(row["metrics"]["annualized_return"], v14["metrics"]["annualized_return"])
         self.assertTrue(row["is_best"])
+        self.assertIn("degraded_eval", row)
         self.assertIn("rule", out)
+        # 未评估过的台账（无 metrics/score）才回退使用 weight_history 评估行
+        wh2 = {"evaluation": {"best_key": "v1.4", "rows": [
+            {"round": 5, "key": "v1.4", "score": 77.7, "rank": 1, "is_best": True,
+             "metrics": _mk_metrics(0.10, 0.05, 0.51, 0.50, -0.20, 0.5)},
+        ]}}
+        orig_load = T.load_ledger
+        try:
+            T.load_ledger = lambda path=None: {"version": "tuning-v1", "rule": copy.deepcopy(T.DEFAULT_RULE),
+                                               "rounds": [{"round": 5, "key": "v1.4", "label": "x", "weights": {"momentum": 1.0}}]}
+            out2 = build_tuning_payload(wh2)
+        finally:
+            T.load_ledger = orig_load
+        row2 = next(r for r in out2["rounds"] if r["key"] == "v1.4")
+        self.assertEqual(row2["score"], 77.7)
+        self.assertAlmostEqual(row2["metrics"]["annualized_return"], 0.10)
 
 
 class TestMarketBriefProtocol(unittest.TestCase):

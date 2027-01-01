@@ -121,23 +121,68 @@ def main(argv: list[str] | None = None) -> int:
     row["evaluated_at"] = now
 
     # 真实回测评估
+    orig = json.loads(json.dumps(ledger))
+    was_evaluated = T.ledger_fully_evaluated(orig)
     conn = store.connect("data/quant.db")
     try:
+        try:
+            imported_rows = int(conn.execute("SELECT COUNT(*) FROM imported_data").fetchone()[0])
+        except Exception:  # noqa: BLE001 - 无该表视为无外部数据
+            imported_rows = 0
+        degraded = bool(was_evaluated and imported_rows == 0 and str(args.source) == "ai")
         cfg = BacktestConfig()
         print("loading market panel ...", flush=True)
         panel = load_market_panel(conn, cfg, progress=lambda m: print(m, flush=True))
         sched, _split = T.schedule_and_split(panel, cfg)
         summary, _ = T.evaluate_rounds(
             panel, sched, cfg, ledger, progress=lambda m: print(m, flush=True),
-            weights_path=weights_path, write_weights=not args.no_write_weights, keep_results=False,
+            weights_path=weights_path,
+            write_weights=(not degraded and not args.no_write_weights),
+            keep_results=False,
         )
     finally:
         conn.close()
 
-    ledger["updated_at"] = today
-    T.save_ledger(ledger, ledger_path)
+    if degraded:
+        # 云端/本机若缺少外部导入数据（资金流/龙虎榜/两融/财务/概念历史），历史轮次的外部因子覆盖会降级：
+        # 保留台账已有的全量评估结论（最优/最终参数不变），仅记录本轮候选在缺数据环境下的参考指标，
+        # 避免用不完整数据覆盖最终执行参数。
+        orig_rows = {str(r.get("key")): r for r in (orig.get("rounds") or [])}
+        cand_key = str(row.get("key"))
+        for r in ledger["rounds"]:
+            k = str(r.get("key"))
+            if k != cand_key and k in orig_rows:
+                r.clear()
+                r.update(json.loads(json.dumps(orig_rows[k])))
+        cand = next((r for r in ledger["rounds"] if str(r.get("key")) == cand_key), row)
+        cand["degraded_eval"] = True
+        cand["eval_note"] = (
+            "云端评估环境缺少外部导入数据（资金流/龙虎榜/两融/财务/概念历史均为 0 行），相关因子按覆盖降级；"
+            "本轮指标仅供参考，未参与最优轮次评选、未改变最终执行参数。建议在有完整数据的本机运行 "
+            "python scripts/ai_tune_eval.py 复核。"
+        )
+        row = cand
+        ledger["best_key"] = orig.get("best_key")
+        ledger["final_key"] = orig.get("final_key")
+        ledger["updated_at"] = today
+        T.save_ledger(ledger, ledger_path)
+        best_row = next((r for r in ledger["rounds"] if str(r.get("key")) == str(orig.get("best_key"))), None)
+        best_key_out = orig.get("best_key")
+        best_round_out = best_row.get("round") if best_row else None
+        best_score_out = best_row.get("score") if best_row else None
+        promoted = False
+        rows_out = T.ledger_evaluation_rows(ledger)
+        eval_degraded = True
+    else:
+        ledger["updated_at"] = today
+        T.save_ledger(ledger, ledger_path)
+        best_key_out = summary.get("best_key")
+        best_round_out = summary.get("best_round")
+        best_score_out = summary.get("best_score")
+        promoted = bool(best_key_out == row.get("key"))
+        rows_out = summary.get("rounds")
+        eval_degraded = False
 
-    promoted = bool(summary.get("best_key") == row.get("key"))
     result = {
         "round_key": row.get("key"),
         "round": row.get("round"),
@@ -145,21 +190,24 @@ def main(argv: list[str] | None = None) -> int:
         "evaluated_at": now,
         "score": row.get("score"),
         "rank": row.get("rank"),
-        "best_key": summary.get("best_key"),
-        "best_round": summary.get("best_round"),
-        "best_score": summary.get("best_score"),
+        "best_key": best_key_out,
+        "best_round": best_round_out,
+        "best_score": best_score_out,
         "promoted": promoted,
+        "degraded": eval_degraded,
         "weights_written": bool(promoted and not args.no_write_weights),
         "metrics": row.get("metrics"),
-        "rows": summary.get("rounds"),
+        "eval_note": row.get("eval_note") or None,
+        "rows": rows_out,
     }
     print(json.dumps(result, ensure_ascii=False, indent=1))
     _write_output(args.github_output, {
         "promoted": "true" if promoted else "false",
-        "best_key": summary.get("best_key") or "",
+        "best_key": best_key_out or "",
         "round_key": row.get("key") or "",
         "round_number": row.get("round") or "",
         "score": row.get("score") if row.get("score") is not None else "",
+        "degraded": "true" if eval_degraded else "false",
         "promoted_flag": "1" if promoted and not args.no_write_weights else "0",
     })
     return 0

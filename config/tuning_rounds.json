@@ -1,6 +1,6 @@
 {
   "version": "tuning-v1",
-  "updated_at": "2026-12-31",
+  "updated_at": "2027-01-01",
   "best_key": "v1.4",
   "final_key": "v1.4",
   "rule": {
@@ -54,9 +54,52 @@
         "low_upper_shadow": 1.0,
         "amp_compress": 1.0
       },
-      "metrics": null,
-      "score": null,
-      "rank": null
+      "metrics": {
+        "total_return": 0.2323,
+        "annualized_return": 0.0755,
+        "annualized_vol": 0.2682,
+        "sharpe": 0.406,
+        "max_drawdown": -0.2718,
+        "max_drawdown_days": 207,
+        "calmar": 0.278,
+        "benchmark_total_return": 0.1375,
+        "benchmark_annualized_return": 0.0459,
+        "excess_annualized_return": 0.0296,
+        "information_ratio": 0.192,
+        "tracking_error": 0.2455,
+        "daily_win_rate": 0.5228,
+        "excess_daily_win_rate": 0.5076,
+        "trading_days": 723
+      },
+      "score": 5.02,
+      "rank": 5,
+      "evaluated_at": "2027-01-01 12:01:39",
+      "full_metrics": {
+        "total_return": 0.4379,
+        "annualized_return": 0.0398,
+        "annualized_vol": 0.2416,
+        "sharpe": 0.283,
+        "max_drawdown": -0.4361,
+        "max_drawdown_days": 1032,
+        "calmar": 0.091,
+        "benchmark_total_return": 0.1538,
+        "benchmark_annualized_return": 0.0155,
+        "excess_annualized_return": 0.0243,
+        "information_ratio": 0.163,
+        "tracking_error": 0.2171,
+        "daily_win_rate": 0.5216,
+        "excess_daily_win_rate": 0.4904,
+        "trading_days": 2343
+      },
+      "sub_scores": {
+        "annualized_return": 0.0,
+        "excess_annualized_return": 0.0,
+        "daily_win_rate": 29.71,
+        "excess_daily_win_rate": 11.2,
+        "max_drawdown": 0.0,
+        "sharpe": 0.0
+      },
+      "is_best": false
     },
     {
       "round": 2,
@@ -92,9 +135,52 @@
         "overnight": 0.99,
         "low_turnover": 1.28
       },
-      "metrics": null,
-      "score": null,
-      "rank": null
+      "metrics": {
+        "total_return": 0.4875,
+        "annualized_return": 0.1484,
+        "annualized_vol": 0.2677,
+        "sharpe": 0.651,
+        "max_drawdown": -0.2196,
+        "max_drawdown_days": 191,
+        "calmar": 0.676,
+        "benchmark_total_return": 0.1375,
+        "benchmark_annualized_return": 0.0459,
+        "excess_annualized_return": 0.1025,
+        "information_ratio": 0.492,
+        "tracking_error": 0.2286,
+        "daily_win_rate": 0.5256,
+        "excess_daily_win_rate": 0.5062,
+        "trading_days": 723
+      },
+      "score": 68.84,
+      "rank": 3,
+      "evaluated_at": "2027-01-01 12:01:39",
+      "full_metrics": {
+        "total_return": 1.5356,
+        "annualized_return": 0.1052,
+        "annualized_vol": 0.2333,
+        "sharpe": 0.546,
+        "max_drawdown": -0.3422,
+        "max_drawdown_days": 525,
+        "calmar": 0.308,
+        "benchmark_total_return": 0.1538,
+        "benchmark_annualized_return": 0.0155,
+        "excess_annualized_return": 0.0897,
+        "information_ratio": 0.47,
+        "tracking_error": 0.2008,
+        "daily_win_rate": 0.5203,
+        "excess_daily_win_rate": 0.5036,
+        "trading_days": 2343
+      },
+      "sub_scores": {
+        "annualized_return": 82.37,
+        "excess_annualized_return": 82.37,
+        "daily_win_rate": 50.0,
+        "excess_daily_win_rate": 0.0,
+        "max_drawdown": 58.06,
+        "sharpe": 61.1
+      },
+      "is_best": false
     },
     {
       "round": 3,
@@ -138,9 +224,52 @@
         "quality": 1.0,
         "concept_heat": 1.0
       },
-      "metrics": null,
-      "score": null,
-      "rank": null
+      "metrics": {
+        "total_return": 0.4219,
+        "annualized_return": 0.1305,
+        "annualized_vol": 0.2104,
+        "sharpe": 0.689,
+        "max_drawdown": -0.2333,
+        "max_drawdown_days": 196,
+        "calmar": 0.56,
+        "benchmark_total_return": 0.1375,
+        "benchmark_annualized_return": 0.0459,
+        "excess_annualized_return": 0.0846,
+        "information_ratio": 0.421,
+        "tracking_error": 0.1973,
+        "daily_win_rate": 0.5187,
+        "excess_daily_win_rate": 0.5173,
+        "trading_days": 723
+      },
+      "score": 53.07,
+      "rank": 4,
+      "evaluated_at": "2027-01-01 12:01:39",
+      "full_metrics": {
+        "total_return": 1.5204,
+        "annualized_return": 0.1045,
+        "annualized_vol": 0.1901,
+        "sharpe": 0.619,
+        "max_drawdown": -0.3019,
+        "max_drawdown_days": 349,
+        "calmar": 0.346,
+        "benchmark_total_return": 0.1538,
+        "benchmark_annualized_return": 0.0155,
+        "excess_annualized_return": 0.089,
+        "information_ratio": 0.463,
+        "tracking_error": 0.1826,
+        "daily_win_rate": 0.5164,
+        "excess_daily_win_rate": 0.5143,
+        "trading_days": 2343
+      },
+      "sub_scores": {
+        "annualized_return": 62.15,
+        "excess_annualized_return": 62.15,
+        "daily_win_rate": 0.0,
+        "excess_daily_win_rate": 88.8,
+        "max_drawdown": 42.83,
+        "sharpe": 70.57
+      },
+      "is_best": false
     },
     {
       "round": 4,
@@ -186,9 +315,52 @@
         "quality": 0.5,
         "concept_heat": 0.4
       },
-      "metrics": null,
-      "score": null,
-      "rank": null
+      "metrics": {
+        "total_return": 0.4417,
+        "annualized_return": 0.136,
+        "annualized_vol": 0.2189,
+        "sharpe": 0.693,
+        "max_drawdown": -0.2273,
+        "max_drawdown_days": 191,
+        "calmar": 0.598,
+        "benchmark_total_return": 0.1375,
+        "benchmark_annualized_return": 0.0459,
+        "excess_annualized_return": 0.0901,
+        "information_ratio": 0.445,
+        "tracking_error": 0.2015,
+        "daily_win_rate": 0.5325,
+        "excess_daily_win_rate": 0.5187,
+        "trading_days": 723
+      },
+      "score": 73.12,
+      "rank": 2,
+      "evaluated_at": "2027-01-01 12:01:39",
+      "full_metrics": {
+        "total_return": 1.5555,
+        "annualized_return": 0.1062,
+        "annualized_vol": 0.193,
+        "sharpe": 0.62,
+        "max_drawdown": -0.3019,
+        "max_drawdown_days": 349,
+        "calmar": 0.352,
+        "benchmark_total_return": 0.1538,
+        "benchmark_annualized_return": 0.0155,
+        "excess_annualized_return": 0.0907,
+        "information_ratio": 0.47,
+        "tracking_error": 0.184,
+        "daily_win_rate": 0.5207,
+        "excess_daily_win_rate": 0.5147,
+        "trading_days": 2343
+      },
+      "sub_scores": {
+        "annualized_return": 68.36,
+        "excess_annualized_return": 68.36,
+        "daily_win_rate": 100.0,
+        "excess_daily_win_rate": 100.0,
+        "max_drawdown": 49.5,
+        "sharpe": 71.57
+      },
+      "is_best": false
     },
     {
       "round": 5,
@@ -227,9 +399,52 @@
         "lhb_count": 1.0,
         "lhb_net_buy": 1.0
       },
-      "metrics": null,
-      "score": null,
-      "rank": null
+      "metrics": {
+        "total_return": 0.5462,
+        "annualized_return": 0.164,
+        "annualized_vol": 0.2179,
+        "sharpe": 0.807,
+        "max_drawdown": -0.1819,
+        "max_drawdown_days": 191,
+        "calmar": 0.902,
+        "benchmark_total_return": 0.1375,
+        "benchmark_annualized_return": 0.0459,
+        "excess_annualized_return": 0.1181,
+        "information_ratio": 0.569,
+        "tracking_error": 0.2003,
+        "daily_win_rate": 0.5242,
+        "excess_daily_win_rate": 0.5187,
+        "trading_days": 723
+      },
+      "score": 90.98,
+      "rank": 1,
+      "evaluated_at": "2027-01-01 12:01:39",
+      "full_metrics": {
+        "total_return": 1.7408,
+        "annualized_return": 0.1145,
+        "annualized_vol": 0.1927,
+        "sharpe": 0.66,
+        "max_drawdown": -0.3019,
+        "max_drawdown_days": 349,
+        "calmar": 0.379,
+        "benchmark_total_return": 0.1538,
+        "benchmark_annualized_return": 0.0155,
+        "excess_annualized_return": 0.099,
+        "information_ratio": 0.512,
+        "tracking_error": 0.1836,
+        "daily_win_rate": 0.5181,
+        "excess_daily_win_rate": 0.5147,
+        "trading_days": 2343
+      },
+      "sub_scores": {
+        "annualized_return": 100.0,
+        "excess_annualized_return": 100.0,
+        "daily_win_rate": 39.86,
+        "excess_daily_win_rate": 100.0,
+        "max_drawdown": 100.0,
+        "sharpe": 100.0
+      },
+      "is_best": true
     }
   ]
 }

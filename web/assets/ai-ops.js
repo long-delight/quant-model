@@ -612,7 +612,8 @@
           source: r.source || "ai", regime: r.regime !== false, weights: r.weights || {},
           metrics: r.metrics || null, full_metrics: r.full_metrics || null,
           score: r.score == null ? null : r.score, rank: r.rank == null ? null : r.rank,
-          evaluated_at: r.evaluated_at || null, ai: r.ai || null, _from: "remote",
+          evaluated_at: r.evaluated_at || null, ai: r.ai || null,
+          degraded_eval: !!r.degraded_eval, eval_note: r.eval_note || "", _from: "remote",
         };
         upsert(row);
       });

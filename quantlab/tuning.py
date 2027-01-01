@@ -358,6 +358,36 @@ def apply_evaluation(ledger: dict, metrics_by_key: dict[str, dict], full_by_key:
     }
 
 
+def ledger_fully_evaluated(ledger: dict) -> bool:
+    """台账是否已含全部轮次的评估结果（metrics + score + best_key）。"""
+    rounds = ledger.get("rounds") or []
+    if not rounds or not ledger.get("best_key"):
+        return False
+    for r in rounds:
+        if not isinstance(r.get("metrics"), dict) or not r.get("metrics"):
+            return False
+        if r.get("score") is None:
+            return False
+    return True
+
+
+def ledger_evaluation_rows(ledger: dict) -> list[dict]:
+    """从台账已存的评估结果生成与 weight_history.evaluation.rows 相同的行。"""
+    rows = []
+    for r in sorted(ledger.get("rounds") or [], key=lambda x: int(x.get("round") or 0)):
+        if not r.get("metrics"):
+            continue
+        rows.append({
+            "round": r.get("round"), "key": r.get("key"), "label": r.get("label"),
+            "date": r.get("date"), "source": r.get("source") or "manual",
+            "score": r.get("score"), "rank": r.get("rank"),
+            "is_best": bool(r.get("key") == ledger.get("best_key")),
+            "metrics": r.get("metrics"), "sub_scores": r.get("sub_scores"),
+            "evaluated_at": r.get("evaluated_at"),
+        })
+    return rows
+
+
 def evaluate_rounds(panel, sched, cfg, ledger: dict, progress: Callable[[str], None] | None = None,
                     weights_path: str | Path | None = None, write_weights: bool = True,
                     keep_results: bool = False) -> tuple[dict, dict]:

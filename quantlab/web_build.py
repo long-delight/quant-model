@@ -66,6 +66,8 @@ def build_tuning_payload(weight_history: dict | None) -> dict:
             "metrics": metrics, "full_metrics": full,
             "score": score, "rank": rank,
             "evaluated_at": row.get("evaluated_at") or None,
+            "degraded_eval": bool(row.get("degraded_eval")),
+            "eval_note": row.get("eval_note") or "",
             "ai": ai,
         })
     best_key = ledger.get("best_key") or ev.get("best_key")

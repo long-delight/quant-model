@@ -5166,7 +5166,9 @@
       const isBest = r.is_best || (r.key === view.best_key && r.score != null);
       const src = r.source === "ai" ? '<span class="tag ok">AI 调参</span>' : '<span class="tag">人工</span>';
       let verdict;
-      if (r.pending) {
+      if (r.degraded_eval) {
+        verdict = `<span class="tag warn">云端评估（数据不全）</span> <span class="muted small">${r.score == null ? "" : "综合 " + fmt(r.score, 1) + " · 仅供参考，未参与最优评选"}${r.eval_note ? " · " + esc(String(r.eval_note).slice(0, 60)) : ""}</span>`;
+      } else if (r.pending) {
         verdict = `<span class="tag warn">待评估</span> <span class="muted small">${esc(AO ? AO.tuningEvalText(r) : "")}</span>`;
       } else if (r.score == null) {
         verdict = '<span class="muted small">待评估</span>';

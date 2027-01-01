@@ -12,7 +12,8 @@
     年化收益 35% + 年化超额 25% + 日胜率 15% + 超额日胜率 5% + 最大回撤 10% + Sharpe 10%；
   - **最优轮次** = 综合评分最高者（平分看年化收益）；其参数写入 `config/factor_weights.json`（`version = weights-<key>`）作为**最终执行参数**（打分、回测、选股均使用该参数）。
 - **页面**：Tab04（滚动回测/因子优化）新增「调参记录与评估」卡片：汇总卡（最优轮次、最优轮次近3年表现、最终执行参数与配置一致性、评估规则）+ 全部轮次评估表（年化/超额/回撤/Sharpe/日胜率/超额胜率/综合评分/结论）+ 最终执行参数明细（非零权重与 0 权重因子）。KPI 卡片同步改用后端「近3年窗口（日频）」指标，与评估表口径一致。
-- **导出**：`scripts/weight_history_export.py` 按台账重算各轮曲线（最近 5 轮叠加图例标注「综合最优 → 最终执行参数」），并把 `evaluation` / `final` 写入 `meta.weight_history`；`quantlab/web_build.py` 合并台账导出 `bundle.tuning`。
+- **权威评估与消歧**：全量数据下的评估结论（各轮 `metrics / score / rank`、`best_key`）会写回 `config/tuning_rounds.json`（`python scripts/weight_history_export.py --persist-eval`）；此后导出/页面以台账评估为准，避免云端构建因外部数据缺失（资金流/龙虎榜/两融/财务/概念历史抓取失败）而改写「最优轮次」。`weight_history_export.py` 仍按当前面板重算各轮曲线（最近 5 轮叠加图例标注「综合最优 → 最终执行参数」），并把 `evaluation`（含 `source: ledger/recomputed`）与 `final` 写入 `meta.weight_history`；`quantlab/web_build.py` 合并台账导出 `bundle.tuning`。
+- **云端评估环境降级保护**：`scripts/ai_tune_eval.py` 若检测到评估环境的外部导入数据为 0 行且台账已有全量评估，则仅记录候选轮的参考指标（标记 `degraded_eval`，页面显示「云端评估（数据不全）· 仅供参考」），**不覆盖**历史评估、不改写最优轮次与最终执行参数（`promoted=false`）；完整复核请在本地运行同脚本。
 - **云端评估**：`.github/workflows/tune.yml` + `scripts/ai_tune_eval.py`：接收候选权重与 AI 元信息（base64），用真实回测评估全部轮次 → 综合评分排名 → 最优者写回 `config/factor_weights.json` 并提交回 `config/tuning_rounds.json`；若最优发生更替，同时重算打分与页面。未配置 GitHub Token 或离线时，可下载候选 JSON 后本地运行：
   `python scripts/ai_tune_eval.py --weights-file 候选.json`。
 
@@ -77,5 +78,6 @@
 
 - 自动分析/实时行情在浏览器内运行，受页面是否打开、网络与公开接口稳定性影响；非交易时段行情为最近交易日快照。
 - 综合评分是轮次间相对比较（胜率/收益/回撤/Sharpe 加权），不是收益预测；历史回测不代表未来表现。
-- 新 AI 轮次的真实回测依赖云端工作流（或本地脚本）；未配置 Token 时仅记录待评估，不改变最终执行参数。
+- 新 AI 轮次的真实回测依赖云端工作流（或本地脚本）；未配置 Token 时仅记录待评估，不改变最终执行参数。云端 CI 若抓取不到外部数据（海外 runner 访问部分数据源失败），会自动按上面的「降级保护」处理，页面以「云端评估（数据不全）」标注且不改变最终参数。
+- 调参评估结论来自 `config/tuning_rounds.json` 中已提交的评估（本地全量数据、日频近3年窗口）；KPI 卡片与曲线由当次构建的数据面板计算，不同构建时点的数据日可能不同，数值可能存在细微差异（页面均标注数据日/口径）。
 - 所有 AI 输出均按《AI 研究协议》约束：只基于给定数据、必须引用、不荐股、不给买卖指令/目标价/仓位、不承诺收益；页面内容仅为研究参考，不构成投资建议。
